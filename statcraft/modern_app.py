@@ -9290,9 +9290,17 @@ class ModernWindow(QMainWindow):
         self.refresh()
         explicit_target = (target_graph_index is not None or target_tab is not None)
         self._workspace.after_show(target_index=chosen_tab if explicit_target else None)
-        if is_pure_graph and target_tab not in ("Report", "Text export"):
-            # Pure graphs in Minitab hide the inner 3-tab bar so only the clean Graph view is shown
+        current_tab_text = (
+            self.result_tabs.tabText(self.result_tabs.currentIndex())
+            if self.result_tabs.currentIndex() >= 0
+            else ""
+        )
+        if is_pure_graph and target_tab not in ("Report", "Text export") and current_tab_text not in ("Report", "Text export"):
+            # Pure graphs in Minitab hide the inner 3-tab bar so only the clean Graph view is shown.
+            # Hide the tab-bar corner widget too so it never floats over GraphFrame's top-right toolbar.
             self.result_tabs.tabBar().setVisible(False)
+            if hasattr(self, "tab_corner_widget"):
+                self.tab_corner_widget.setVisible(False)
 
     def _add_graph_tab(self, chart, entry, tab_title: str, conn_dict=None, set_active: bool = True) -> int:
         from .output_zoom import OutputZoomView
@@ -10699,6 +10707,24 @@ class ModernWindow(QMainWindow):
         ):
             entry.pop("connected_analysis", None)
             conn_dict = None
+        if (
+            isinstance(conn_dict, dict)
+            and allow_build
+            and entry_ws is not None
+            and conn_dict.get("response_col_id") == "generic"
+            and not conn_dict.get("row_ids")
+            and not conn_dict.get("fitted_row_ids")
+            and entry_ws.row_count > 0
+            and entry.get("result", {}).get("stored_in_worksheet", True) is not False
+        ):
+            from .connect import ConnectedAnalysis, check_analysis_freshness
+            try:
+                status, _ = check_analysis_freshness(ConnectedAnalysis.from_dict(conn_dict), entry_ws)
+                if status == "current":
+                    entry.pop("connected_analysis", None)
+                    conn_dict = None
+            except Exception:
+                pass
         if not conn_dict and allow_build and entry_ws is not None:
             from .connect import create_connected_analysis_from_entry
             try:

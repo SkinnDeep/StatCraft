@@ -1834,13 +1834,36 @@ def create_connected_subgroup_spc(
 
 def create_connected_generic(entry: Dict[str, Any], worksheet: Worksheet) -> ConnectedAnalysis:
     """Create a universal ConnectedAnalysis record with pure Base R script for any procedure."""
+    ensure_worksheet_identities(worksheet)
     meta = worksheet.metadata if isinstance(worksheet.metadata, dict) else {}
     ws_id = meta.get("id", "ws-default")
     recipe = entry.get("recipe", {})
     action = recipe.get("action", "analysis")
     title = entry.get("title") or f"StatCraft: {action.replace('_', ' ').title()}"
+    res = entry.get("result", {}) if isinstance(entry.get("result"), dict) else {}
 
     all_row_ids = list(meta.get("row_ids", []))
+    runs_val = res.get("runs")
+    is_design = bool(res.get("design") and isinstance(runs_val, int) and not isinstance(runs_val, bool))
+
+    if res.get("analysis") == "attribute_control" and isinstance(res.get("observations"), list):
+        included_indices = [
+            i for i, obs in enumerate(res["observations"])
+            if obs is not None and i < len(all_row_ids)
+        ]
+        included_set = set(included_indices)
+        fitted_row_ids = [all_row_ids[i] for i in included_indices]
+        omitted_row_ids = [rid for i, rid in enumerate(all_row_ids) if i not in included_set]
+        stats: Dict[str, Any] = {"n_subgroups": int(res.get("n_subgroups", len(fitted_row_ids)))}
+    elif is_design and res.get("stored_in_worksheet", True) is False:
+        fitted_row_ids = []
+        omitted_row_ids = []
+        stats = {"runs": int(runs_val)}
+    else:
+        fitted_row_ids = list(all_row_ids)
+        omitted_row_ids = []
+        stats = {"runs": int(runs_val)} if is_design else {}
+
     from .r_universal_translator import translate_entry_to_r
     base_script, tidyverse_script, resolved_title = translate_entry_to_r(entry, worksheet)
     title = title or resolved_title
@@ -1861,10 +1884,10 @@ def create_connected_generic(entry: Dict[str, Any], worksheet: Worksheet) -> Con
         predictor_names=[],
         confidence=0.95,
         row_ids=all_row_ids,
-        fitted_row_ids=all_row_ids,
-        omitted_row_ids=[],
+        fitted_row_ids=fitted_row_ids,
+        omitted_row_ids=omitted_row_ids,
         coefficients=[],
-        statistics={},
+        statistics=stats,
         fitted_values=[],
         residuals=[],
         metadata={"recipe": recipe, "entry_title": title, "tidyverse_script": tidyverse_script},

@@ -485,6 +485,50 @@ class FlowLayout(_QLayout):
         return y + line_height - rect.y() + bottom
 
 
+def format_analysis_summary(entry: Dict[str, Any], conn_obj: "ConnectedAnalysis") -> str:
+    """Build compact summary HTML for the R Translator banner without bogus N = 0 fallbacks."""
+    res = entry.get("result", {}) if isinstance(entry, dict) and isinstance(entry.get("result"), dict) else {}
+    r2_val = res.get("r_squared")
+    runs_val = res.get("runs")
+    is_design_creation = bool(res.get("design") and isinstance(runs_val, int) and not isinstance(runs_val, bool))
+    r2_str = f"R² = {r2_val:.4f}" if r2_val is not None else ("Design Summary" if is_design_creation else "Fitted Procedure")
+
+    meta = conn_obj.metadata or {}
+    n_text = ""
+    if conn_obj.analysis_type == "two_sample_t" and meta.get("data_format", 1) != 2:
+        n1 = meta.get("sample1_n") or (meta.get("sample1") or {}).get("n")
+        n2 = meta.get("sample2_n") or (meta.get("sample2") or {}).get("n")
+        if n1 is not None and n2 is not None:
+            n_text = f"N1 = {n1}, N2 = {n2}"
+        elif len(conn_obj.fitted_row_ids) > 0:
+            n_text = f"N = {len(conn_obj.fitted_row_ids)}"
+    elif is_design_creation:
+        if runs_val > 0:
+            n_text = f"Runs = {runs_val}"
+    elif (
+        res.get("analysis") == "attribute_control"
+        and isinstance(res.get("n_subgroups"), int)
+        and not isinstance(res.get("n_subgroups"), bool)
+        and res["n_subgroups"] > 0
+    ):
+        n_text = f"N = {res['n_subgroups']}"
+    else:
+        fitted_n = len(conn_obj.fitted_row_ids)
+        if fitted_n > 0:
+            n_text = f"N = {fitted_n}"
+        else:
+            for key in ("n_subgroups", "sample_n", "n_total", "n_obs", "n", "count", "n_rows"):
+                v = res.get(key)
+                if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                    n_text = f"N = {v}"
+                    break
+
+    parts = [f"<b>{conn_obj.title}</b>", r2_str]
+    if n_text:
+        parts.append(n_text)
+    return "  |  ".join(parts)
+
+
 class StatCraftAnalysisBar(QFrame):
     """Modern StatCraft Analysis ribbon with 1-click R script copy/export and dialog recall."""
 
@@ -539,16 +583,7 @@ class StatCraftAnalysisBar(QFrame):
         badge.setStyleSheet("color: #0284c7; font-size: 9pt;" if not dark else "color: #38bdf8; font-size: 9pt;")
         top_bar.addWidget(badge)
 
-        r2_val = self.entry.get("result", {}).get("r_squared")
-        r2_str = f"R² = {r2_val:.4f}" if r2_val is not None else "Fitted Procedure"
-        meta = self.conn_obj.metadata or {}
-        if self.conn_obj.analysis_type == "two_sample_t" and meta.get("data_format", 1) != 2:
-            n1 = meta.get("sample1_n") or (meta.get("sample1") or {}).get("n")
-            n2 = meta.get("sample2_n") or (meta.get("sample2") or {}).get("n")
-            n_text = f"N1 = {n1}, N2 = {n2}" if (n1 is not None and n2 is not None) else f"N = {len(self.conn_obj.fitted_row_ids)}"
-        else:
-            n_text = f"N = {len(self.conn_obj.fitted_row_ids)}"
-        model_info = QLabel(f"<b>{self.conn_obj.title}</b>  |  {r2_str}  |  {n_text}")
+        model_info = QLabel(format_analysis_summary(self.entry, self.conn_obj))
         model_info.setWordWrap(True)
         model_info.setStyleSheet("font-size: 8.5pt; color: #334155;" if not dark else "font-size: 8.5pt; color: #cbd5e1;")
         self.model_info = model_info
