@@ -314,7 +314,12 @@ def _has_curvature(bundle, pos):
     """Return True if predictor at position `pos` has a quadratic term or non-identity link."""
     if bundle['action'] == 'fit_binary_logistic':
         return True
-    for term in bundle['result'].get('terms', []):
+    terms = (
+        bundle['result'].get('model_terms')
+        if bundle['action'] == 'multiple_regression'
+        else bundle['result'].get('terms', [])
+    ) or []
+    for term in terms:
         if isinstance(term, (list, tuple)) and list(term).count(pos) >= 2:
             return True
     return False

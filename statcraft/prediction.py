@@ -73,6 +73,7 @@ def _source(worksheet, recipe):
                 categorical_indices=cat_indices,
                 terms=model_terms,
                 confidence=p['confidence'],
+                categorical_coding=p.get('categorical_coding'),
             )
             result['_cont_count'] = len(cont_indices)
             indices = all_pred
@@ -105,9 +106,12 @@ def _source(worksheet, recipe):
             p.get('max_order', 2),
             p.get('confidence', 0.95),
             selected_terms=selected_terms,
+            include_blocks=p.get('include_blocks'),
         )
+        result['coding'] = 'effect'
         result['coding_information'] = [
             dict(name=c['name'], kind='covariate', center=c['center'], half_range=c['half_range'])
+            if c.get('half_range') is not None else dict(name=c['name'], kind='factor', levels=list(c['levels']))
             for c in result['factor_coding']
         ]
         result['terms'] = result['selected_terms']
@@ -124,7 +128,18 @@ def _source(worksheet, recipe):
         c = worksheet.columns[i]
         if action == 'multiple_regression' and cat_coding_mr and j >= cont_count_mr:
             cat_info = cat_coding_mr[j - cont_count_mr]
-            predictors.append(dict(name=c.name, index=i, kind=c.kind, role='factor', levels=list(cat_info.get('levels', []))))
+            raw_lvls = cat_info.get('raw_levels')
+            if raw_lvls is None:
+                raw_lvls = [float(x) for x in cat_info['levels']] if c.kind == 'number' else list(cat_info['levels'])
+            predictors.append(dict(name=c.name, index=i, kind=c.kind, role='factor', levels=list(raw_lvls)))
+        elif action in ('analyze_factorial', 'analyze_factorial_terms'):
+            info = result['coding_information'][j]
+            is_factor = info['kind'] == 'factor'
+            predictors.append(dict(
+                name=c.name, index=i, kind=c.kind,
+                role='factor' if is_factor else 'covariate',
+                levels=list(info['levels']) if is_factor else [],
+            ))
         else:
             predictors.append(dict(name=c.name, index=i, kind=c.kind, role='factor' if j < factor_count else 'covariate',
                                    levels=result['coding_information'][j]['levels'] if j < factor_count else []))
@@ -157,9 +172,24 @@ def _encode(rows, action, result):
             blocks.append([np.asarray([row[j] for row in rows], dtype=float)])
         for idx_c, cat_info in enumerate(cat_coding):
             j = cont_count + idx_c
-            levels = cat_info['levels']
+            raw_levels = cat_info.get('raw_levels')
+            if raw_levels is None:
+                is_num = any(isinstance(row[j], (int, float)) and not isinstance(row[j], bool) for row in rows)
+                raw_levels = [float(x) for x in cat_info['levels']] if is_num else list(cat_info['levels'])
+            scheme = cat_info.get('scheme', '1_0')
+            ref_str = str(cat_info.get('reference', raw_levels[0]))
+            ref_lvl = next((lvl for lvl in raw_levels if str(lvl) == ref_str), raw_levels[0])
+            non_ref = [lvl for lvl in raw_levels if str(lvl) != str(ref_lvl)]
             vals = [row[j] for row in rows]
-            blocks.append([np.asarray([1.0 if v == lvl else 0.0 for v in vals], dtype=float) for lvl in levels[:-1]])
+            blocks.append([
+                np.asarray(
+                    [1.0 if v == lvl else (-1.0 if scheme == 'minus_one_plus_one' and v == ref_lvl else 0.0) for v in vals],
+                    dtype=float,
+                )
+                for lvl in non_ref
+            ])
+        if not model_terms:
+            model_terms = [[i] for i in range(cont_count + len(cat_coding))]
         encoded = []
         for term in model_terms:
             for combination in itertools.product(*(range(len(blocks[i])) for i in term)):
@@ -243,13 +273,23 @@ def predict(worksheet, model_recipe, input_mode='values', values=None, new_indic
     try:
         with np.errstate(over='raise', invalid='raise', divide='raise'):
             x = _encode(train, action, result)
+            block_columns = (
+                result.get('verification_block_columns', [])
+                if action in ('analyze_factorial', 'analyze_factorial_terms')
+                else []
+            )
+            if block_columns:
+                x = np.column_stack([np.asarray(block_columns, dtype=float).T, x])
             means = np.asarray([math.fsum(x[:, j]/n) for j in range(x.shape[1])])
             scales = np.max(np.abs(x-means), axis=0); z = (x-means)/scales
             u, singular, vh = np.linalg.svd(z, full_matrices=False)
             mean_y = math.fsum(y/n); unit = float(np.max(np.abs(y-mean_y)))
-            gamma = vh.T @ ((u.T @ ((y-mean_y)/unit))/singular)
+            gamma = vh.T @ ((u.T @ ((y-mean_y)/unit))/singular) if unit > 0 else np.zeros(x.shape[1])
             if valid:
                 new = _encode([inputs[i] for i in valid], action, result)
+                if block_columns:
+                    # Zero sum-to-zero contrasts give the equally weighted mean across blocks.
+                    new = np.column_stack([np.zeros((len(valid), len(block_columns))), new])
                 coded = (new-means)/scales
                 fits = mean_y + unit*(coded@gamma)
                 transformed = (coded@vh.T)/singular

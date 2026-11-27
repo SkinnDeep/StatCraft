@@ -217,6 +217,7 @@ def _encode_categorical_predictor(col, raw_values, coding_spec=None):
     info = {
         "name": col.name,
         "levels": str_levels,
+        "raw_levels": list(levels),
         "reference": ref_str,
         "scheme": scheme,
         "coding_label": "(-1, 0, +1)" if scheme == "minus_one_plus_one" else "(1, 0)",

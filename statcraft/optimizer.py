@@ -295,7 +295,6 @@ def _fit_model_bundle(worksheet, recipe):
         spec, result = ols_source(worksheet, recipe)
         indices = list(spec['predictor_indices'])
         response_idx = p['response_index']
-        factor_count = sum(1 for pred in spec['predictors'] if pred['role'] == 'factor')
     source_rows = result['row_indices']
     n = len(source_rows)
     train = [[worksheet.columns[j].values[r] for j in indices] for r in source_rows]
@@ -315,19 +314,25 @@ def _fit_model_bundle(worksheet, recipe):
     predictors = []
     for j, idx in enumerate(indices):
         c = worksheet.columns[idx]
-        is_factor = (result['coding_information'][j]['kind'] == 'factor'
-                     if is_factorial else j < factor_count)
-        if is_factor:
-            lo = hi = None
-            levels = list(result['coding_information'][j]['levels'])
-        elif is_factorial:
-            f_code = result['factor_coding'][j]
-            lo, hi = float(f_code['low']), float(f_code['high'])
-            levels = []
+        if is_factorial:
+            is_factor = result['coding_information'][j]['kind'] == 'factor'
+            if is_factor:
+                lo = hi = None
+                levels = list(result['coding_information'][j]['levels'])
+            else:
+                f_code = result['factor_coding'][j]
+                lo, hi = float(f_code['low']), float(f_code['high'])
+                levels = []
         else:
-            col_vals = [row[j] for row in train]
-            lo, hi = float(min(col_vals)), float(max(col_vals))
-            levels = []
+            pred_spec = spec['predictors'][j]
+            is_factor = pred_spec['role'] == 'factor'
+            if is_factor:
+                lo = hi = None
+                levels = list(pred_spec['levels'])
+            else:
+                col_vals = [row[j] for row in train]
+                lo, hi = float(min(col_vals)), float(max(col_vals))
+                levels = []
         predictors.append(dict(
             name=c.name,
             index=idx,

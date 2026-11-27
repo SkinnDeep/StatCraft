@@ -289,7 +289,8 @@ class PredictDialog(QDialog):
             if predictor['levels']:
                 line += '; levels: '+', '.join(map(str, predictor['levels']))
             lines.append(line)
-        terms = self.model_recipe['parameters'].get('terms')
+        p = self.model_recipe['parameters']
+        terms = p.get('terms') or p.get('selected_terms') or p.get('model_terms')
         names = self.spec['predictor_names']
         lines.extend(['', 'Terms:'])
         if terms:
@@ -386,12 +387,27 @@ class PredictDialog(QDialog):
                         for col, value in enumerate(values):
                             widget = self.values_grid.cellWidget(row, col)
                             if widget:
-                                widget.setCurrentIndex(widget.findData(value))
+                                idx = self._match_combo_data(widget, value)
+                                if idx >= 0:
+                                    widget.setCurrentIndex(idx)
                             else:
                                 self.values_grid.setItem(row, col, QTableWidgetItem('' if value is None else str(value)))
                 break
             except (ValueError, TypeError, KeyError, IndexError, StopIteration):
                 continue
+
+    def _match_combo_data(self, combo, value):
+        idx = combo.findData(value)
+        if idx >= 0:
+            return idx
+        for i in range(combo.count()):
+            data = combo.itemData(i)
+            if data is None and value is None:
+                return i
+            if data is not None and value is not None:
+                if data == value or str(data) == str(value):
+                    return i
+        return -1
 
     def validate(self):
         try:

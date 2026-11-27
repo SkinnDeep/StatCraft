@@ -316,6 +316,7 @@ def _analyze_general_factorial(worksheet, response, selected, factors, used, ys,
         coded_factors=raw_rows,
         native_parity=False,
         verification_block_columns=block_predictors,
+        verification_term_columns=term_predictors,
         design_seed=None,
         assumptions='Independent errors with common variance and normality for t/F inference. Multi-level factors use sum-to-zero effects coding.',
     )

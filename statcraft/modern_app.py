@@ -2754,6 +2754,31 @@ class ModernWindow(QMainWindow):
         menu.addAction(self.new_sheet_action)
         menu.exec(self.sheet_menu_button.mapToGlobal(self.sheet_menu_button.rect().topLeft()))
 
+    def _count_continuous_model_predictors(self, norm_rec, sheet, entry_result=None):
+        """Return the number of continuous predictors in a normalized model recipe."""
+        act = norm_rec['action']
+        p = norm_rec['parameters']
+        if act == 'multiple_regression':
+            return len(p['predictor_indices'])
+        if act == 'general_linear_model':
+            return len(p['covariate_indices'])
+        if act == 'analyze_response_surface':
+            return len(p['factor_indices'])
+        if act == 'fit_binary_logistic':
+            return len(p['continuous_indices'])
+        if isinstance(entry_result, dict) and isinstance(entry_result.get('factor_coding'), list):
+            return sum(1 for fc in entry_result['factor_coding'] if fc.get('half_range') is not None)
+        doe_meta = sheet.metadata.get('doe', {}) if isinstance(getattr(sheet, 'metadata', None), dict) else {}
+        if (
+            doe_meta.get('design_type') == 'general_full'
+            or (doe_meta.get('schema') == 'statcraft-catalog-design-v1' and doe_meta.get('design') == 'general_factorial')
+        ):
+            return 0
+        return sum(
+            1 for c_i in p['factor_indices']
+            if 0 <= c_i < len(sheet.columns) and sheet.columns[c_i].kind == 'number'
+        )
+
     def refresh(self):
         if hasattr(self, "table"): self.table.setUpdatesEnabled(False)
         if hasattr(self, "column_names"): self.column_names.setUpdatesEnabled(False)
@@ -2978,18 +3003,15 @@ class ModernWindow(QMainWindow):
                             for r_item in recipe.get('parameters',{}).get(items_key,[]):
                                 norm_r=normalize_model_recipe(r_item.get('model_recipe')); act=norm_r['action']; canon='analyze_factorial' if act=='analyze_factorial_terms' else act
                                 optimizer_models.add(canon); available_models.add(canon)
-                                rp=norm_r['parameters']; n_c=len(rp['predictor_indices']) if act=='multiple_regression' else len(rp['covariate_indices']) if act=='general_linear_model' else len(rp['factor_indices']) if act=='analyze_response_surface' else len(rp['continuous_indices']) if act=='fit_binary_logistic' else sum(1 for c_i in rp['factor_indices'] if 0<=c_i<len(sheet.columns) and sheet.columns[c_i].kind=='number')
+                                n_c=self._count_continuous_model_predictors(norm_r, sheet)
                                 if n_c>=2:two_cont_models.add(canon)
                             continue
                         if recipe.get('action') == 'evaluate_confirmation_runs':
                             continue
-                        act=normalize_model_recipe(recipe)['action']
-                        optimizer_models.add('analyze_factorial' if act=='analyze_factorial_terms' else act)
                         norm_rec=normalize_model_recipe(recipe); act=norm_rec['action']
                         canon='analyze_factorial' if act=='analyze_factorial_terms' else act
                         optimizer_models.add(canon); available_models.add(canon)
-                        p=norm_rec['parameters']
-                        n_cont=len(p['predictor_indices']) if act=='multiple_regression' else len(p['covariate_indices']) if act=='general_linear_model' else len(p['factor_indices']) if act=='analyze_response_surface' else len(p['continuous_indices']) if act=='fit_binary_logistic' else sum(1 for c_i in p['factor_indices'] if 0<=c_i<len(sheet.columns) and sheet.columns[c_i].kind=='number')
+                        n_cont=self._count_continuous_model_predictors(norm_rec, sheet, entry.get('result'))
                         if n_cont>=2:two_cont_models.add(canon)
                 except (ValueError,TypeError,KeyError,IndexError,OverflowError):pass
         for name,action in self.predict_actions.items():action.setEnabled(name in available_models)

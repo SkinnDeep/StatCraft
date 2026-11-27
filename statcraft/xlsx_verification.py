@@ -39,6 +39,15 @@ def supports(entry):
     action = recipe.get('action')
     result = entry.get('result', {})
     if action in _FACTORIAL:
+        if str(result.get('method', '')).startswith('General factorial'):
+            return False
+        factor_coding = result.get('factor_coding') or []
+        if any(fc.get('half_range') is None for fc in factor_coding):
+            return False
+        if result.get('include_blocks'):
+            bcol_name = result.get('blocks_column')
+            if bcol_name and bcol_name.casefold() != 'blocks':
+                return False
         return True
     if action == 'multiple_regression':
         return not params.get('categorical_indices') and not params.get('model_terms')
@@ -172,6 +181,11 @@ def _input_data(presenter, entry):
         block_column = next((column for column in sheet.columns if column.name.casefold() == 'blocks'), None)
         if block_column is None or 'verification_block_columns' not in result:
             raise ValueError('Rerun this blocked factorial fit to verify the saved block coding.')
+        if block_column.kind != 'number':
+            raise ValueError(
+                'Excel verification supports two-level numeric factorials with numeric blocks '
+                '(use R Workbench for general full factorials, text factors, or text blocks).'
+            )
         raw_blocks = [normalize_numeric(value) for value in block_column.numeric_values(True)]
         retained = [raw_blocks[i] if i < len(raw_blocks) else None for i in result['row_indices']]
         block_levels = sorted({level for level in retained if level is not None})
@@ -1627,6 +1641,11 @@ def build_workbook(presenter, entry):
         ct = str(result.get('chart_type', result.get('chart', ''))).upper().strip().replace('′', "'")
         if ct in ("P'", "U'"):
             raise ValueError("Excel verification supports P, NP, C, and U attribute charts (use R Workbench for Laney P'/U').")
+    if isinstance(entry, dict) and entry.get('recipe', {}).get('action') in _FACTORIAL and not supports(entry):
+        raise ValueError(
+            'Excel verification supports two-level numeric factorials with numeric blocks '
+            '(use R Workbench for general full factorials, text factors, or text blocks).'
+        )
     if not supports(entry):
         raise ValueError(
             'Excel verification supports continuous main-effects regression, two-level factorial DOE, '

@@ -99,13 +99,36 @@ def _build_ols_script(sheet, entry):
         columns = [[values[row] for row in rows] for values in raw]
         metadata = {}
     else:
-        codes = result['coded_factors']
         if result.get('include_blocks') and 'verification_block_columns' not in result:
             raise ValueError('Rerun this blocked factorial model to capture its original block coding.')
-        columns = result.get('verification_block_columns', []) + [
-            [math.prod(row[index] for index in term) for row in codes]
-            for term in result['selected_terms']
-        ]
+        if 'verification_term_columns' in result:
+            term_columns = result['verification_term_columns']
+        elif str(result.get('method', '')).startswith('General factorial'):
+            import itertools
+            raw_rows = result['coded_factors']
+            factor_contrasts = []
+            for pos, fc in enumerate(result['factor_coding']):
+                obs = [row[pos] for row in raw_rows]
+                levels = fc['levels']
+                if len(levels) == 2:
+                    factor_contrasts.append([[1.0 if v == levels[1] else -1.0 for v in obs]])
+                else:
+                    ref = levels[-1]
+                    factor_contrasts.append([
+                        [1.0 if v == lvl else (-1.0 if v == ref else 0.0) for v in obs]
+                        for lvl in levels[:-1]
+                    ])
+            term_columns = []
+            for term in result['selected_terms']:
+                for combo in itertools.product(*(factor_contrasts[i] for i in term)):
+                    term_columns.append([math.prod(vals[r] for vals in combo) for r in range(len(raw_rows))])
+        else:
+            codes = result['coded_factors']
+            term_columns = [
+                [math.prod(row[index] for index in term) for row in codes]
+                for term in result['selected_terms']
+            ]
+        columns = result.get('verification_block_columns', []) + term_columns
         metadata = {
             'factor coding': result['factor_coding'],
             'selected terms': result['selected_terms'],
