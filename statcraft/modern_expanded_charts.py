@@ -44,8 +44,10 @@ def _bounds(values, zero=False):
     return low, high
 
 
-def _fmt(v):
-    return '0' if v == 0 else f'{v:.4g}'
+def _fmt(v, span=None):
+    if v == 0 or (span is not None and span > 0 and abs(v) <= span * 1e-12):
+        return '0'
+    return f'{v:.4g}'
 
 
 def _color(value, low, high):
@@ -328,19 +330,21 @@ class ExpandedChartWidget(GraphInteractionMixin,QWidget):
         self.remember_axes(plot)
         axis=self.graph_style('axis',color='#66737d',line_width=1,visible=True)
         grid=self.graph_style('grid',color='#dfe4e8',line_width=1,visible=True)
+        yspan = abs(yb[1] - yb[0])
+        xspan = abs(xb[1] - xb[0])
         for i in range(5):
             t = i/4
             yy = plot.bottom()-t*plot.height()
             if getattr(self,'annotation_grid',True) and grid['visible']:
                 q.setPen(style_pen(grid));q.drawLine(QPointF(plot.left(), yy), QPointF(plot.right(), yy))
-            if axis['visible']:self._text(q, QRectF(bounds.left(), yy-9, 49, 18), _fmt(yb[0]+t*(yb[1]-yb[0])), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,color=axis['color'])
+            if axis['visible']:self._text(q, QRectF(bounds.left(), yy-9, 49, 18), _fmt(yb[0]+t*(yb[1]-yb[0]), yspan), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,color=axis['color'])
         if axis['visible']:
             q.setPen(style_pen(axis));q.drawLine(plot.bottomLeft(), plot.bottomRight());q.drawLine(plot.bottomLeft(), plot.topLeft())
         if categories is None and axis['visible']:
             for i in range(5):
                 t = i/4
                 value=xb[0]+t*(xb[1]-xb[0])
-                text=display_date(value).split(' ')[0] if x_date else _fmt(value)
+                text=display_date(value).split(' ')[0] if x_date else _fmt(value, xspan)
                 self._text(q, QRectF(plot.left()+t*plot.width()-45, plot.bottom()+5, 90, 19),text)
         elif axis['visible']:
             step = max(1, math.ceil(len(categories)/10))
@@ -648,7 +652,7 @@ class ExpandedChartWidget(GraphInteractionMixin,QWidget):
                 q.drawLine(pos-normal, pos+normal)
                 tick = QRectF(pos.x()-27-uy*12, pos.y()-8+ux*12, 54, 16)
                 q.fillRect(tick, QColor(255, 255, 255, 210))
-                self._text(q, tick, _fmt(vals[i]))
+                self._text(q, tick, _fmt(vals[i], abs(ranges[i][1] - ranges[i][0])))
         self._text(q, QRectF(bounds.left(), bounds.bottom()-25, bounds.width(), 22),
                    'Drag to rotate | Scroll to zoom | Double-click to reset | Arrow keys / + / - / Home')
 

@@ -867,7 +867,7 @@ class ModernWindow(QMainWindow):
         self.sandbox_banner.setObjectName("sandboxBanner")
         self.sandbox_banner.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         b_lay = QHBoxLayout(self.sandbox_banner)
-        b_lay.setContentsMargins(10, 4, 10, 4)
+        b_lay.setContentsMargins(10, 2, 10, 2)
         b_lay.setSpacing(10)
 
         from . import __version__
@@ -890,9 +890,9 @@ class ModernWindow(QMainWindow):
         if not hasattr(self, "sandbox_banner") or not self.sandbox_banner:
             return
         self.sandbox_banner.setStyleSheet(
-            "QFrame#sandboxBanner { background-color: #78350f; border-bottom: 2px solid #f59e0b; padding: 4px 10px; }"
+            "QFrame#sandboxBanner { background-color: #78350f; border-bottom: 2px solid #f59e0b; padding: 1px 8px; }"
             if is_dark else
-            "QFrame#sandboxBanner { background-color: #fef3c7; border-bottom: 2px solid #d97706; padding: 4px 10px; }"
+            "QFrame#sandboxBanner { background-color: #fef3c7; border-bottom: 2px solid #d97706; padding: 1px 8px; }"
         )
         if hasattr(self, "sandbox_badge") and self.sandbox_badge:
             self.sandbox_badge.setStyleSheet("color: #fbbf24; font-size: 9pt;" if is_dark else "color: #b45309; font-size: 9pt;")
@@ -1266,14 +1266,14 @@ class ModernWindow(QMainWindow):
         tab_row.addWidget(self.sheet_counts)
         sheet_layout.addWidget(chrome_bar)
 
-        self._work_split_ratio = 0.58
+        self._work_split_ratio = 0.63
         self.worksheet_pane.setMinimumHeight(140)
         self.work_splitter.addWidget(self.worksheet_pane)
         self.work_splitter.setCollapsible(0, True)
         self.work_splitter.setCollapsible(1, False)
-        self.work_splitter.setStretchFactor(0, 3)
-        self.work_splitter.setStretchFactor(1, 2)
-        self.work_splitter.setSizes([390, 280])
+        self.work_splitter.setStretchFactor(0, 63)
+        self.work_splitter.setStretchFactor(1, 37)
+        self.work_splitter.setSizes([422, 248])
         self.work_splitter.splitterMoved.connect(self._on_work_splitter_moved)
 
         self.work_stack = QStackedWidget()
@@ -2606,7 +2606,7 @@ class ModernWindow(QMainWindow):
             return
         sizes = self.work_splitter.sizes()
         total_h = sum(sizes) or max(self.work_splitter.height(), 670)
-        ratio = float(getattr(self, "_work_split_ratio", 0.58))
+        ratio = float(getattr(self, "_work_split_ratio", 0.63))
         ratio = max(0.08, min(0.90, ratio))
         top_h = max(40, int(round(total_h * ratio)))
         bottom_h = max(140, total_h - top_h)
@@ -8376,8 +8376,8 @@ class ModernWindow(QMainWindow):
                 table.setItem(row, col, item)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         table.horizontalHeader().setMinimumSectionSize(75)
-        table.setMinimumHeight(min(300, max(78, 30 + len(rows) * 26)))
-        table.setMaximumHeight(min(390, max(95, 40 + len(rows) * 26)))
+        table.setMinimumHeight(min(300, max(64, 34 + len(rows) * 26)))
+        table.setMaximumHeight(min(390, max(88, 42 + len(rows) * 26)))
         return table
 
     def show_result(self, entry, target_graph_index=None, target_tab=None):
@@ -8827,8 +8827,8 @@ class ModernWindow(QMainWindow):
                     keys = [k for k in prefix_cols + stat_cols if k in records[0]]
                 elif key == "coefficients": keys = [k for k in ("name", "estimate", "standard_error", "t", "p_value", "ci_low", "ci_high", "vif") if k in records[0]]
                 elif key == 'factor_coding': keys = [k for k in ('letter', 'name', 'low', 'center', 'high') if k in records[0]]
-                else: keys = [k for k in records[0] if k != "warnings"]
-                aliases = {"name": "Variable" if key == "columns" else "Term", "by_level": result.get("by_variables", ["Group"])[0] if result.get("by_variables") else "Group", "count": "N", "missing": "N*", "n_total": "Total Count", "standard_error": "SE Mean" if key == "columns" else "SE Coef", "sample_stdev": "StDev", "sample_variance": "Variance", "coef_var": "CoefVar", "trimmed_mean": "TrMean", "p_value": "P-Value", "estimate": "Coef", "ci_low": "Lower CI", "ci_high": "Upper CI", "vif": "VIF", "q1": "Q1", "q3": "Q3", "iqr": "IQR"}
+                else: keys = [k for k in records[0] if k not in ("warnings", "raw_data", "values", "observations")]
+                aliases = {"name": "Variable" if key == "columns" else ("Sample" if key == "samples" else "Term"), "by_level": result.get("by_variables", ["Group"])[0] if result.get("by_variables") else "Group", "count": "N", "n": "N", "missing": "N*", "n_total": "Total Count", "standard_error": "SE Mean" if key == "columns" else "SE Coef", "sample_stdev": "StDev", "sd": "StDev", "stdev": "StDev", "se_mean": "SE Mean", "df": "DF", "sample_variance": "Variance", "coef_var": "CoefVar", "trimmed_mean": "TrMean", "p_value": "P-Value", "estimate": "Coef", "ci_low": "Lower CI", "ci_high": "Upper CI", "ci_lower": "Lower CI", "ci_upper": "Upper CI", "t_statistic": "T-Value", "z_statistic": "Z-Value", "vif": "VIF", "q1": "Q1", "q3": "Q3", "iqr": "IQR"}
                 layout.addWidget(label(title, "sectionHeading")); layout.addWidget(self._result_table([aliases.get(k, k.replace("_", " ").title()) for k in keys], [[row.get(k) for k in keys] for row in records]))
                 rendered.add(key)
         excluded = {"observations", "moving_ranges", "subgroup_means", "subgroup_ranges", "counts", "sample_sizes", "exposures", "proportions", "rates", "lcl", "ucl", "graph_data", "fitted", "residuals", "row_indices", "used_rows", "missing_rows", 'coded_factors', 'selected_terms', 'native_parity', 'plot_residuals', 'show_factor_coding'}
@@ -13284,7 +13284,7 @@ class ModernWindow(QMainWindow):
         self._call(lambda: self.presenter.clear_conditional_formatting(cols))
 
     def reset_window_layout(self):
-        self._work_split_ratio = 0.58
+        self._work_split_ratio = 0.63
         self.set_view_mode("both")
         if hasattr(self, "view_nav_action") and not self.view_nav_action.isChecked():
             self.view_nav_action.setChecked(True)

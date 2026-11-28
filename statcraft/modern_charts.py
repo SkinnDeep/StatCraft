@@ -23,8 +23,10 @@ def _values(values):
     return [None if v is None else _number(v) for v in values]
 
 
-def _fmt(value):
-    return '0' if value == 0 else f'{value:.5g}'
+def _fmt(value, span=None):
+    if value == 0 or (span is not None and span > 0 and abs(value) <= span * 1e-12):
+        return '0'
+    return f'{value:.5g}'
 
 
 def supported(entry):
@@ -428,19 +430,21 @@ class ChartWidget(GraphInteractionMixin,QWidget):
         grid=self.graph_style('grid',color='#e9edf0',line_width=1,visible=True)
         p.setFont(QFont('Segoe UI',9))
         ticks = max(2, min(6, int(plot.height()/26)+1))
+        xspan = abs(xb[1] - xb[0])
+        yspan = abs(yb[1] - yb[0])
         if nice_ticks:
             from .plot_ticks import tick_values
             xvalues=tick_values(*xb,count=ticks,integer=integer)
             yvalues=([NormalDist().inv_cdf(value/100) for value in (.1,1,10,50,90,99,99.9) if yb[0]<=NormalDist().inv_cdf(value/100)<=yb[1]] if probability else tick_values(*yb,count=ticks,integer=frequency))
         else:
-            xvalues=[xb[0]+(xb[1]-xb[0])*i/(ticks-1) for i in range(ticks)]
-            yvalues=[yb[0]+(yb[1]-yb[0])*i/(ticks-1) for i in range(ticks)]
+            xvalues=[0.0 if xspan > 0 and abs(v) <= xspan * 1e-12 else v for v in (xb[0]+(xb[1]-xb[0])*i/(ticks-1) for i in range(ticks))]
+            yvalues=[0.0 if yspan > 0 and abs(v) <= yspan * 1e-12 else v for v in (yb[0]+(yb[1]-yb[0])*i/(ticks-1) for i in range(ticks))]
         for yv in yvalues:
             if getattr(self,'annotation_grid',True) and grid['visible'] and not y_categories:
                 p.setPen(style_pen(grid));p.drawLine(QPointF(plot.left(),y(yv)),QPointF(plot.right(),y(yv)))
-            if not box and not y_categories and axis['visible']:self._text(p,QRectF(area.left()+4,y(yv)-9,62,18),format(100*NormalDist().cdf(yv),'.3g') if probability else _fmt(yv),color=axis['color'],align=Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+            if not box and not y_categories and axis['visible']:self._text(p,QRectF(area.left()+4,y(yv)-9,62,18),format(100*NormalDist().cdf(yv),'.3g') if probability else _fmt(yv, yspan),color=axis['color'],align=Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
         for xv in xvalues:
-            label=str(round(xv)) if integer else _fmt(xv)
+            label=str(round(xv)) if integer else _fmt(xv, xspan)
             if axis['visible'] and not categories:self._text(p,QRectF(x(xv)-42,plot.bottom()+7,84,20),label,axis['color'])
         if axis['visible'] and y_categories:
             for position,label in y_categories:self._text(p,QRectF(area.left()+22,y(position)-10,left_margin-30,20),p.fontMetrics().elidedText(label,Qt.TextElideMode.ElideRight,left_margin-30),axis['color'],Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
