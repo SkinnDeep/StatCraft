@@ -8407,14 +8407,14 @@ class ModernWindow(QMainWindow):
         stage = QWidget(); stage.setObjectName("outputPane")
         stage.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         stage.customContextMenuRequested.connect(lambda pos: self._show_output_context_menu(stage.mapToGlobal(pos)))
-        stage_layout = QVBoxLayout(stage); stage_layout.setContentsMargins(14, 12, 14, 14)
+        stage_layout = QVBoxLayout(stage); stage_layout.setContentsMargins(12, 8, 12, 12)
         stage_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         content = QFrame(); content.setObjectName("resultCard")
         content.setMaximumWidth(1040)
         content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         content.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         content.customContextMenuRequested.connect(lambda pos: self._show_output_context_menu(content.mapToGlobal(pos)))
-        layout = QVBoxLayout(content); layout.setContentsMargins(18, 14, 18, 18); layout.setSpacing(11)
+        layout = QVBoxLayout(content); layout.setContentsMargins(16, 10, 16, 14); layout.setSpacing(8)
         badge_row = QHBoxLayout(); badge_row.setContentsMargins(0, 0, 0, 0)
         ws_badge = QLabel("WORKSHEET: " + (entry.get("worksheet_name") or self.presenter.worksheet.name).upper())
         ws_badge.setObjectName("worksheetBadge")
@@ -8469,10 +8469,11 @@ class ModernWindow(QMainWindow):
             bridge = ConnectBridgeWidget(self, entry, conn_dict)
             layout.addWidget(bridge)
 
-        # Automated Plain English Executive Summary
+        # Automated Plain English Executive Summary (built now, placed after primary tables below)
         from .executive_summary import generate_executive_summary
         brief_bullets = [] if is_investigation else generate_executive_summary(entry, entry_ws)
         is_dark = bool(getattr(self, "_dark_mode", False))
+        brief_card = None
         if brief_bullets:
             brief_card = QFrame()
             brief_card.setObjectName("executiveBriefCard")
@@ -8508,7 +8509,6 @@ class ModernWindow(QMainWindow):
                 b_lbl.setWordWrap(True)
                 b_lbl.setStyleSheet(f"color: {txt_c}; font-size: 12px; line-height: 1.4;")
                 b_layout.addWidget(b_lbl)
-            layout.addWidget(brief_card)
         if result.get('workflow_comparison'):
             if result.get('analysis') == 'subgroup_control':
                 from .subgroup_workflows import comparison_text
@@ -8842,6 +8842,8 @@ class ModernWindow(QMainWindow):
             if value is not None:
                 text = display(value); note = QPlainTextEdit(); note.setReadOnly(True); note.setPlainText(key.replace("_", " ").title() + ": " + text)
                 note.setMaximumHeight(130 if key in ("commands", "command") else 70); layout.addWidget(note)
+        if brief_card is not None:
+            layout.addWidget(brief_card)
         notes = []
         for key in ("assumptions", "warnings", "convention", "missing_policy"):
             value = result.get(key)

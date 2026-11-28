@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+from .dialog_theme import clamp_dialog_to_screen
 from .variable_dialogs import ProcedureDialog
 
 
@@ -43,6 +44,7 @@ class StepwiseRegressionDialog(ProcedureDialog):
 
         grp = QGroupBox("Stepwise Options")
         form = QFormLayout(grp)
+        form.setContentsMargins(8, 4, 8, 4)
 
         self.combo_method = QComboBox()
         self.combo_method.addItem("Stepwise", "stepwise")
@@ -69,8 +71,13 @@ class StepwiseRegressionDialog(ProcedureDialog):
         self.spin_alpha_remove.setValue(0.15)
         form.addRow("Alpha to remove:", self.spin_alpha_remove)
 
-        self.layout().insertWidget(self.layout().count() - 2, grp)
+        right_layout = getattr(self, "_right_layout", None)
+        if right_layout is not None:
+            right_layout.insertWidget(max(0, right_layout.count() - 1), grp)
+        else:
+            self.layout().insertWidget(self.layout().count() - 2, grp)
         self._on_method_changed(0)
+        clamp_dialog_to_screen(self, 740, 480, min_w=580, min_h=380)
 
     def _on_method_changed(self, idx: int) -> None:
         method = self.combo_method.currentData()

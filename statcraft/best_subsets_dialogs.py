@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .dialog_theme import clamp_dialog_to_screen
 from .variable_dialogs import ProcedureDialog
 
 
@@ -56,6 +57,7 @@ class BestSubsetsDialog(ProcedureDialog):
         # Subset control options group
         grp = QGroupBox("Model Selection Options")
         form = QFormLayout(grp)
+        form.setContentsMargins(8, 4, 8, 4)
 
         self.spin_models_per_subset = QSpinBox()
         self.spin_models_per_subset.setRange(1, 10)
@@ -73,7 +75,12 @@ class BestSubsetsDialog(ProcedureDialog):
         self.spin_max_free.setSpecialValueText("All")
         form.addRow("Maximum free predictors in subset:", self.spin_max_free)
 
-        self.layout().insertWidget(self.layout().count() - 2, grp)
+        right_layout = getattr(self, "_right_layout", None)
+        if right_layout is not None:
+            right_layout.insertWidget(max(0, right_layout.count() - 1), grp)
+        else:
+            self.layout().insertWidget(self.layout().count() - 2, grp)
+        clamp_dialog_to_screen(self, 740, 480, min_w=580, min_h=380)
 
     def validate(self) -> None:
         p = self.parameters

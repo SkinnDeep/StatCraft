@@ -564,16 +564,16 @@ class StatCraftAnalysisBar(QFrame):
         self.setObjectName("statcraftAnalysisBar")
         if dark:
             self.setStyleSheet(
-                "QFrame#statcraftAnalysisBar { background-color: #18181b; border: 1px solid #0284c7; border-radius: 6px; padding: 6px 12px; }"
+                "QFrame#statcraftAnalysisBar { background-color: #18181b; border: 1px solid #0284c7; border-radius: 6px; padding: 4px 10px; }"
             )
         else:
             self.setStyleSheet(
-                "QFrame#statcraftAnalysisBar { background-color: #f0f9ff; border: 1px solid #7dd3fc; border-radius: 6px; padding: 6px 12px; }"
+                "QFrame#statcraftAnalysisBar { background-color: #f0f9ff; border: 1px solid #7dd3fc; border-radius: 6px; padding: 4px 10px; }"
             )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 6, 10, 6)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 4, 8, 4)
+        root.setSpacing(4)
 
         # Top Bar: Identity & Summary
         top_bar = QHBoxLayout()

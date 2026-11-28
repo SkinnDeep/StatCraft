@@ -303,6 +303,7 @@ class FittedLinePlotDialog(ProcedureDialog):
         # Add Type of Regression Model Group
         grp_model = QGroupBox("Type of Regression Model")
         l_model = QHBoxLayout(grp_model)
+        l_model.setContentsMargins(8, 4, 8, 4)
         self.btn_grp_model = QButtonGroup(self)
         self.rdo_lin = QRadioButton("Linear")
         self.rdo_quad = QRadioButton("Quadratic")
@@ -318,16 +319,18 @@ class FittedLinePlotDialog(ProcedureDialog):
 
         # Direct Interval Display Toggles (CI, PI, Shading)
         grp_bands = QGroupBox("Interval Visuals")
-        l_bands = QHBoxLayout(grp_bands)
+        l_bands = QGridLayout(grp_bands)
+        l_bands.setContentsMargins(8, 4, 8, 4)
+        l_bands.setSpacing(6)
         self.chk_show_ci = QCheckBox("Show Confidence Interval (CI)")
         self.chk_show_ci.setChecked(bool(self.options.get("ci", True)))
         self.chk_show_pi = QCheckBox("Show Prediction Interval (PI)")
         self.chk_show_pi.setChecked(bool(self.options.get("pi", True)))
         self.chk_shade_ci = QCheckBox("Shade CI band")
         self.chk_shade_ci.setChecked(bool(self.options.get("shade_ci", False)))
-        l_bands.addWidget(self.chk_show_ci)
-        l_bands.addWidget(self.chk_show_pi)
-        l_bands.addWidget(self.chk_shade_ci)
+        l_bands.addWidget(self.chk_show_ci, 0, 0)
+        l_bands.addWidget(self.chk_show_pi, 0, 1)
+        l_bands.addWidget(self.chk_shade_ci, 1, 0)
 
         # Subdialog Buttons
         grid = QGridLayout()
@@ -343,14 +346,20 @@ class FittedLinePlotDialog(ProcedureDialog):
         self.btn_storage.clicked.connect(self.open_storage)
         grid.addWidget(self.btn_storage, 0, 2)
 
-        # Insert above footer
-        layout = self.layout()
-        idx_footer = layout.count() - 2
-        layout.insertWidget(idx_footer, grp_model)
-        layout.insertWidget(idx_footer + 1, grp_bands)
-        layout.insertLayout(idx_footer + 2, grid)
+        right_layout = getattr(self, "_right_layout", None)
+        if right_layout is not None:
+            right_layout.insertWidget(max(0, right_layout.count() - 1), grp_model)
+            right_layout.insertWidget(max(0, right_layout.count() - 1), grp_bands)
+            self.layout().insertLayout(self.layout().count() - 2, grid)
+        else:
+            layout = self.layout()
+            idx_footer = layout.count() - 2
+            layout.insertWidget(idx_footer, grp_model)
+            layout.insertWidget(idx_footer + 1, grp_bands)
+            layout.insertLayout(idx_footer + 2, grid)
 
         self.restore_previous()
+        clamp_dialog_to_screen(self, 740, 480, min_w=580, min_h=380)
 
     def _sync_interval_checks(self):
         self.chk_show_ci.setChecked(bool(self.options.get("ci", True)))

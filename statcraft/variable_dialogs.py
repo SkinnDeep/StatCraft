@@ -135,7 +135,7 @@ class ProcedureDialog(QDialog):
     def __init__(self,parent,title,worksheet,selectors=(),fields=(),note=''):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumSize(680, 440)
+        self.setMinimumSize(580, 360)
         self.resize(720, 480)
         self.setSizeGripEnabled(True)
         self.worksheet=worksheet; self.selectors=list(selectors); self.fields=list(fields)
@@ -330,7 +330,7 @@ class ProcedureDialog(QDialog):
             info=QLabel(note); info.setWordWrap(True); info.setObjectName('secondary'); layout.addWidget(info)
         body=QHBoxLayout(); self.available=QListWidget()
         self.available.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.available.setMinimumWidth(220); self.available.setMinimumHeight(240)
+        self.available.setMinimumWidth(220); self.available.setMinimumHeight(140)
         left=QVBoxLayout(); left.addWidget(QLabel('Available variables'))
         self.var_filter = QLineEdit()
         self.var_filter.setPlaceholderText("Filter variables...")
@@ -376,7 +376,7 @@ class ProcedureDialog(QDialog):
                 control=QLineEdit(str(spec.get('default','')))
                 control.setPlaceholderText(spec.get('placeholder','Optional' if spec.get('optional') else ''))
             self.controls[spec['key']]=control; form.addRow(spec['label'],control)
-        right=QVBoxLayout(); right.addLayout(form); right.addStretch(); body.addLayout(right,2); layout.addLayout(body)
+        right=QVBoxLayout(); right.addLayout(form); right.addStretch(); self._right_layout=right; body.addLayout(right,2); layout.addLayout(body)
         self.error=_AutoErrorLabel(); self.error.setObjectName('error'); self.error.setWordWrap(True); self.error.setVisible(False); layout.addWidget(self.error)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel|QDialogButtonBox.StandardButton.Reset)
         reset_btn = buttons.button(QDialogButtonBox.StandardButton.Reset)
@@ -418,6 +418,11 @@ class ProcedureDialog(QDialog):
                         picked = eligible if is_multi else [eligible[0]]
                         ctrl.setText(' '.join(format_variable_reference(i, self.worksheet) for i in picked))
                         break
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        from .dialog_theme import ensure_dialog_fits_screen
+        ensure_dialog_fits_screen(self)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_F3:
