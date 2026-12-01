@@ -197,8 +197,14 @@ class PresenterContractTests(unittest.TestCase):
         self.assertAlmostEqual(pdf["result"]["result"], math.exp(-1) / 2)
         mean = p.weibull("mean", 1, 2)
         self.assertAlmostEqual(mean["result"]["result"], 2)
+        self.assertIn("2", format_entry(mean))
+        self.assertAlmostEqual(p.weibull("pdf", 1, 2, location=3, value=3)["result"]["result"], 0.5)
+        self.assertEqual(p.weibull("pdf", 2, 2, location=3, value=3)["result"]["result"], 0.0)
+        self.assertEqual(p.weibull("cdf", 2, 2, location=3, value=2)["result"]["result"], 0.0)
+        self.assertIsNone(p.weibull("pdf", 2, 2, value=None)["result"]["result"])
+        self.assertAlmostEqual(p.weibull("mean", 1, 2, location=3)["result"]["result"], 5.0)
         before = len(p.history)
-        for args in [("unknown", 1, 2), ("cdf", -1, 2)]:
+        for args in [("unknown", 1, 2), ("cdf", -1, 2), ("pdf", 0.5, 2, 3, 3)]:
             with self.assertRaises(ValueError):
                 p.weibull(*args)
         self.assertEqual(len(p.history), before)
@@ -207,12 +213,34 @@ class PresenterContractTests(unittest.TestCase):
         p = Presenter()
         self.assertEqual(p.solve([2, 1, 3], [5, 6])["result"]["solution"], [1.5, 2])
         self.assertEqual(p.solve([2, 1, 3], [4, 8], True)["result"]["solution"], [2, 2])
+        solved = p.solve([2, 1, 3, -1, 2, 4], [-3, 0, 12])
+        self.assertEqual(solved["result"]["solution"], [1.0, -2.0, 3.0])
+        self.assertIn("Packed triangular solve", format_entry(solved))
+        solved_t = p.solve([2, 1, 3, -1, 2, 4], [2, -5, 7], True)
+        self.assertEqual(solved_t["result"]["solution"], [1.0, -2.0, 3.0])
         with self.assertRaisesRegex(ValueError, "Singular"):
             p.solve([0, 1, 3], [5, 6])
-        self.assertEqual(len(p.history), 2)
+        for packed, rhs in (([], []), ([2, 1, 3], [5])):
+            with self.assertRaises(ValueError):
+                p.solve(packed, rhs)
+        self.assertEqual(len(p.history), 4)
         with self.assertRaises(ValueError):
             _number_list("[true, 3]")
         self.assertEqual(_number_list("2, 1, 3"), [2, 1, 3])
+
+    def test_weibull_and_solve_history_persist_to_mpx(self):
+        p = Presenter()
+        p.set_cell(0, 0, "1")
+        p.weibull("mean", 2, 1, 0)
+        p.weibull("pdf", 1, 2, location=3, value=3)
+        p.solve([2, 1, 3], [5, 6], False)
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            path = Path(tmp) / "core_ops.mpx"
+            p.save(path)
+            q = Presenter()
+            q.load(path)
+            self.assertEqual(len(q.history), 3)
+            self.assertEqual(q.history[-1]["result"]["solution"], [1.5, 2.0])
 
     def test_recent_history_is_bounded_and_new_clears_document_state(self):
         p = Presenter()

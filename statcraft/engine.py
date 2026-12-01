@@ -1,43 +1,46 @@
-"""Original, limited numeric primitives for StatCraft.
+"""Numerical primitives and normalization helpers for StatCraft.
 
-These implement selected ordinary decoded contracts; full compatibility is unverified.
-Only normalize_numeric has reference-runtime evidence (the observed public
-SetData/GetData path). Distribution/kernel checks are analytical checks of static
-interpretations. Alternate Weibull parameterization, mutable class flags, native
-error objects and fuzzy negative-base rounding are intentionally not emulated.
-No installed application binary, resource, automation object or code is loaded.
+Implemented from public mathematical references and documented standard-library,
+NumPy, and SciPy APIs (see ``docs/statistical-core-provenance.md``):
+
+- Numeric normalization and missing-value policy: StatCraft represents missing
+  numeric values internally as ``None`` and canonicalizes ``-0.0`` to ``+0.0``.
+  ``MISSING_SENTINEL`` (``1.23456e30``) is retained solely for worksheet format
+  compatibility with observed external MWX/MPX numeric columns.
+- Exponential and power adapters: Python ``math.exp`` and ``math.pow``.
+- Weibull PDF, CDF/SF, and mean: NIST/SEMATECH e-Handbook Section 1.3.6.6.8
+  parameterization via ``scipy.stats.weibull_min``.
+- Givens plane rotation: BLAS Level 1 ``DROTG`` convention via
+  ``scipy.linalg.blas.drotg`` with explicit translation of ``r`` and ``z``.
+- Packed upper-triangular solve: column-major packed interface solved via
+  ``scipy.linalg.solve_triangular`` after validated unpacking.
 """
 
 import math
 import numbers
-import sys
 from typing import Iterable, List, NamedTuple, Optional, Sequence
 
+import numpy as np
+from scipy import linalg as scipy_linalg, stats as scipy_stats
+from scipy.linalg import blas as scipy_blas
 
+
+# Observed external MWX/MPX numeric missing-value sentinel (format compatibility only).
 MISSING_SENTINEL = 1.23456e30
-ADAPTER_LOG_BOUND = 709.7827128933839
-MIN_NORMAL = sys.float_info.min
 
-EVIDENCE_IDS = {
-    "weibull_initializer": "ev_b4ec01c4d7c5df5ef231dccc369af47464289228f12b10a682e56000bd77c6bf",
-    "weibull_pdf": "ev_c7488b5363d3923176fb313a5e2b9ee702d591f2422d64aa4ba8e80731ef7628",
-    "weibull_mean": "ev_e1ae605693b8da47515fff1a5c44ff15ac0c57427f8ae0f82ab4d26d5e5ac16c",
-    "weibull_cdf": "ev_d4a3177f23b347ebb7e8b0fa578020bdc163cef9f3a6f17464dde027e5b84089",
-    "power_adapter": "ev_1a803e63c0531defc1fe80ca6da4b4a4c6fb7dbb0a59ee4d367761ed1d13f92f",
-    "exp_adapter": "ev_f5764b7954a139bb919e3ca09b9ebd27315b344f3b30a14cb36b8403508834da",
-    "exponential_cdf": "ev_0b337cb70c89e53efc1a2f1f7b5e8bd7bf4c60e01c988c0bea0335506c6cf2ae",
-    "givens": "ev_7167ae8179c290c60a78c80b5881e5f6cbc007017914f2d7123d310e703f36a1",
-    "triangular_solve": "ev_56ed0c9049428e0f66ccc6a65f8a6a5c4aefa80339da4e9fdce9f0d526e42856",
-}
+
+def _canonical_zero(value: float) -> float:
+    """Map negative zero to positive zero while leaving nonzero floats unchanged."""
+    return 0.0 if value == 0.0 else value
 
 
 def normalize_numeric(value: Optional[float]) -> Optional[float]:
     """Return a finite float, canonical +0.0, or None for numeric missing.
 
-    None, NaN, either infinity and the exact observed sentinel become None.
-    Text/bool/complex inputs are rejected rather than silently coerced. None is
-    StatCraft's internal representation; the observed external representation
-    was the sentinel. Huge integers outside binary64 conversion are rejected.
+    ``None``, ``NaN``, either infinity, and the format-compatibility sentinel
+    ``MISSING_SENTINEL`` become ``None``. Text, bool, and complex inputs are
+    rejected with ``TypeError``; integers outside IEEE 754 binary64 range raise
+    ``ValueError``.
     """
     if value is None:
         return None
@@ -49,61 +52,48 @@ def normalize_numeric(value: Optional[float]) -> Optional[float]:
         raise ValueError("Numeric input exceeds binary64 conversion range.") from exc
     if not math.isfinite(result) or result == MISSING_SENTINEL:
         return None
-    return 0.0 if result == 0.0 else result
+    return _canonical_zero(result)
 
 
 def normalize_numbers(values: Iterable[Optional[float]]) -> List[Optional[float]]:
+    """Normalize an iterable of scalar observations via ``normalize_numeric``."""
     return [normalize_numeric(value) for value in values]
 
 
 def _finite(value: float, label: str) -> float:
+    """Validate a scalar input as finite, non-missing, and real; canonicalize -0.0."""
     result = normalize_numeric(value)
     if result is None:
-        raise ValueError(label + " must be finite and nonmissing.")
+        raise ValueError(f"{label} must be finite and nonmissing.")
     return result
 
 
 def exp_adapter(value: float) -> float:
-    """Decoded finite-input clamp, with an explicit StatCraft overflow policy.
+    """Evaluate ``math.exp(value)`` for finite real inputs with canonical +0.0.
 
-    Below -ADAPTER_LOG_BOUND return zero. Above the positive bound raise
-    OverflowError: the original flag-dependent error route is unresolved.
-    Nonfinite/missing inputs raise ValueError; native error objects are not used.
+    Subnormal outputs and underflow to ``0.0`` follow Python ``math.exp`` /
+    IEEE 754 binary64 semantics; positive overflow raises ``OverflowError``.
+    Missing, non-finite, or sentinel inputs raise ``ValueError``.
     """
-    value = _finite(value, "Exponential argument")
-    if value < -ADAPTER_LOG_BOUND:
-        return 0.0
-    if value > ADAPTER_LOG_BOUND:
-        raise OverflowError("Exponential exceeds the decoded adapter bound.")
-    return math.exp(value)
+    finite_value = _finite(value, "Exponential argument")
+    return _canonical_zero(math.exp(finite_value))
 
 
 def power_adapter(base: float, exponent: float) -> float:
-    """Decoded zero/positive-base contract and exact-integer negative powers.
+    """Evaluate ``math.pow(base, exponent)`` for finite real inputs.
 
-    Zero to a negative power produces NaN, the decoded invalid-operation result.
-    For nonzero bases, magnitude is clamped using exponent*log(abs(base)).
-    Overflow raises; native flag-dependent overflow policy is unresolved.
-    Negative bases require an *exact* integer exponent. The native fuzzy-rounding
-    helper and extreme integer-conversion policy are not reproduced here.
+    Domain errors (negative zero power or negative base with a non-integer
+    exponent) raise ``ValueError`` per Python's ``math.pow`` specification,
+    overflow raises ``OverflowError``, and zero outputs are canonicalized to
+    ``+0.0``. Missing, non-finite, or sentinel inputs raise ``ValueError``.
     """
-    base = _finite(base, "Power base")
-    exponent = _finite(exponent, "Power exponent")
-    if base == 0.0:
-        if exponent > 0.0:
-            return 0.0
-        return 1.0 if exponent == 0.0 else math.nan
-    if base < 0.0 and not exponent.is_integer():
-        return math.nan
-    log_magnitude = exponent * math.log(abs(base))
-    if log_magnitude < -ADAPTER_LOG_BOUND:
-        return 0.0
-    if log_magnitude > ADAPTER_LOG_BOUND:
-        raise OverflowError("Power exceeds the decoded adapter bound.")
-    return math.pow(base, exponent)
+    finite_base = _finite(base, "Power base")
+    finite_exponent = _finite(exponent, "Power exponent")
+    return _canonical_zero(math.pow(finite_base, finite_exponent))
 
 
-def _weibull_parameters(shape: float, scale: float, location: float):
+def _weibull_parameters(shape: float, scale: float, location: float) -> tuple[float, float, float]:
+    """Validate finite Weibull shape (> 0), scale (> 0), and location parameters."""
     shape = _finite(shape, "Weibull shape")
     scale = _finite(scale, "Weibull scale")
     location = _finite(location, "Weibull location")
@@ -112,66 +102,90 @@ def _weibull_parameters(shape: float, scale: float, location: float):
     return shape, scale, location
 
 
-def _standardized(value: float, scale: float, location: float) -> float:
-    z = (value - location) / scale
-    if not math.isfinite(z):
-        raise OverflowError("Standardized Weibull argument exceeds binary64 range.")
-    return z
+def weibull_pdf(
+    value: Optional[float],
+    shape: float,
+    scale: float,
+    location: float = 0.0,
+) -> Optional[float]:
+    """Three-parameter Weibull PDF via ``scipy.stats.weibull_min``.
 
-
-def weibull_pdf(value: Optional[float], shape: float, scale: float,
-                location: float = 0.0) -> Optional[float]:
-    """Ordinary Weibull PDF; zero at/below location for *every* positive shape.
-
-    Missing numeric observations return None. Parameters are always validated.
-    The location boundary follows the decoded kernel, not the usual limiting
-    density chosen for shape <= 1. Intermediate overflow raises explicitly.
+    Missing observations return ``None``. Below ``location``, density is
+    ``0.0``. At ``value == location``, density follows the right-hand limit of
+    the NIST / SciPy parameterization: ``0.0`` when ``shape > 1``, ``1 / scale``
+    when ``shape == 1`` (exponential special case), and ``math.inf`` when
+    ``0 < shape < 1``.
     """
     shape, scale, location = _weibull_parameters(shape, scale, location)
-    value = normalize_numeric(value)
-    if value is None:
+    normalized = normalize_numeric(value)
+    if normalized is None:
         return None
-    if value <= location:
+    if normalized < location:
         return 0.0
-    z = _standardized(value, scale, location)
-    t = power_adapter(z, shape)
-    density = (shape * exp_adapter(-t) * power_adapter(z, shape - 1.0)) / scale
+    if normalized == location:
+        if shape > 1.0:
+            return 0.0
+        if shape == 1.0:
+            density = 1.0 / scale
+            if not math.isfinite(density):
+                raise OverflowError("Weibull density exceeds binary64 range.")
+            return _canonical_zero(density)
+        return math.inf
+    standardized = (normalized - location) / scale
+    if not math.isfinite(standardized):
+        raise OverflowError("Standardized Weibull argument exceeds binary64 range.")
+    with np.errstate(all="ignore"):
+        density = float(scipy_stats.weibull_min.pdf(normalized, shape, loc=location, scale=scale))
+        if math.isnan(density):
+            log_density = float(
+                scipy_stats.weibull_min.logpdf(normalized, shape, loc=location, scale=scale)
+            )
+            if math.isnan(log_density):
+                raise OverflowError("Weibull density exceeds binary64 range.")
+            density = math.exp(log_density)
     if not math.isfinite(density):
-        raise OverflowError("Weibull density intermediate exceeds binary64 range.")
-    return density
+        raise OverflowError("Weibull density exceeds binary64 range.")
+    return _canonical_zero(density)
 
 
-def weibull_cdf(value: Optional[float], shape: float, scale: float,
-                location: float = 0.0, upper_tail: bool = False) -> Optional[float]:
-    """Ordinary lower CDF or survival tail; missing observations return None.
+def weibull_cdf(
+    value: Optional[float],
+    shape: float,
+    scale: float,
+    location: float = 0.0,
+    upper_tail: bool = False,
+) -> Optional[float]:
+    """Three-parameter Weibull lower CDF or upper survival tail via ``scipy.stats.weibull_min``.
 
-    The small-lower-tail branch uses standard-library expm1. This is an original
-    stable evaluation of the decoded algebra, not the original chi-square helper
-    and not a claim of identical rounding. The exponential adapter clamp is kept.
+    Missing observations return ``None``. At or below ``location``, returns
+    ``1.0`` when ``upper_tail=True`` and ``0.0`` when ``upper_tail=False``.
     """
     shape, scale, location = _weibull_parameters(shape, scale, location)
     if not isinstance(upper_tail, bool):
         raise TypeError("upper_tail must be Boolean.")
-    value = normalize_numeric(value)
-    if value is None:
+    normalized = normalize_numeric(value)
+    if normalized is None:
         return None
-    if value <= location:
+    if normalized <= location:
         return 1.0 if upper_tail else 0.0
-    z = _standardized(value, scale, location)
-    t = power_adapter(z, shape)
-    upper = exp_adapter(-t)
-    if upper_tail:
-        return upper
-    return -math.expm1(-t) if upper > 0.999 else 1.0 - upper
+    with np.errstate(over="ignore", under="ignore"):
+        if upper_tail:
+            prob = float(scipy_stats.weibull_min.sf(normalized, shape, loc=location, scale=scale))
+        else:
+            prob = float(scipy_stats.weibull_min.cdf(normalized, shape, loc=location, scale=scale))
+    if not math.isfinite(prob):
+        raise OverflowError("Weibull cumulative probability exceeds binary64 range.")
+    return _canonical_zero(prob)
 
 
 def weibull_mean(shape: float, scale: float, location: float = 0.0) -> float:
-    """Mean of the ordinary parameterization; alternate model form excluded."""
+    """Mean of the three-parameter Weibull distribution via ``scipy.stats.weibull_min``."""
     shape, scale, location = _weibull_parameters(shape, scale, location)
-    result = location + exp_adapter(math.log(scale)) * math.gamma(1.0 + 1.0 / shape)
+    with np.errstate(over="ignore", under="ignore"):
+        result = float(scipy_stats.weibull_min.mean(shape, loc=location, scale=scale))
     if not math.isfinite(result):
         raise OverflowError("Weibull mean exceeds binary64 range.")
-    return result
+    return _canonical_zero(result)
 
 
 class GivensResult(NamedTuple):
@@ -182,33 +196,33 @@ class GivensResult(NamedTuple):
 
 
 def givens_rotation(a: float, b: float) -> GivensResult:
-    """Decoded finite-input rotation, including the unusual signed-b selector.
+    """Generate a Givens plane rotation using the BLAS ``DROTG`` convention.
 
-    r/z are the decoded overwritten input references; c/s form the rotation.
-    Scale <= minimum normal collapses to r=0,c=1,s=0; zero pair yields z=1.
-    Nonfinite/missing inputs and overflowing scale sums are rejected because the
-    original behavior for those cases has not been validated.
-    Signed zero is preserved for the sign selector in this internal kernel.
+    Wraps ``scipy.linalg.blas.drotg(a, b)`` so that ``[c, s; -s, c] @ [a, b]
+    = [r, 0]``, with ``r = c*a + s*b`` and compact BLAS recovery scalar ``z``
+    (``0.0`` when ``a == b == 0.0``; ``s`` when ``|a| > |b|``; ``1.0 / c`` when
+    ``|b| >= |a|`` and ``1.0 / c`` is finite; else ``1.0``). Signed-zero inputs
+    are canonicalized to ``+0.0``; non-finite or sentinel inputs raise
+    ``ValueError`` and overflowing radii raise ``OverflowError``.
     """
-    # Do not use canonical-zero normalization here: raw sign bits matter.
-    _finite(a, "Givens a")
-    _finite(b, "Givens b")
-    a, b = float(a), float(b)
-    sign_source = a if b < abs(a) else b
-    scale = abs(a) + abs(b)
-    if not math.isfinite(scale):
-        raise OverflowError("Givens scale sum exceeds binary64 range.")
-    if scale > MIN_NORMAL:
-        r = math.copysign(1.0, sign_source) * math.sqrt((a / scale) ** 2 + (b / scale) ** 2) * scale
-        c, s = a / r, b / r
-    else:
-        r, c, s = 0.0, 1.0, 0.0
-    z = 1.0
-    if abs(b) < abs(a):
+    a = _finite(a, "Givens a")
+    b = _finite(b, "Givens b")
+    if a == 0.0 and b == 0.0:
+        return GivensResult(0.0, 1.0, 0.0, 0.0)
+    c_raw, s_raw = scipy_blas.drotg(a, b)
+    c = _canonical_zero(float(c_raw))
+    s = _canonical_zero(float(s_raw))
+    r = c * a + s * b
+    if not math.isfinite(r):
+        raise OverflowError("Givens rotation radius exceeds binary64 range.")
+    if abs(a) > abs(b):
         z = s
-    if abs(a) <= abs(b) and abs(c) > MIN_NORMAL:
-        z = 1.0 / c
-    return GivensResult(r, c, s, z)
+    elif c != 0.0:
+        inv_c = 1.0 / c
+        z = inv_c if math.isfinite(inv_c) else 1.0
+    else:
+        z = 1.0
+    return GivensResult(_canonical_zero(r), c, s, _canonical_zero(z))
 
 
 class TriangularResult(NamedTuple):
@@ -216,16 +230,19 @@ class TriangularResult(NamedTuple):
     solution: List[float]
 
 
-def packed_triangular_solve(packed: Sequence[float], rhs: Sequence[float],
-                            transpose: bool = False) -> TriangularResult:
-    """Solve U*x=b or U.T*x=b using column-major packed upper storage.
+def packed_triangular_solve(
+    packed: Sequence[float],
+    rhs: Sequence[float],
+    transpose: bool = False,
+) -> TriangularResult:
+    """Solve ``U * x = b`` or ``U.T * x = b`` from column-major upper packed storage.
 
-    Element U[i,j] is at j*(j+1)//2+i. An exact zero diagonal returns its
-    first zero-based index and the unchanged RHS; success status is -1.
-    Inputs are copied, finite/nonmissing and size-validated. Empty systems are
-    rejected: the decoded caller's zero-size contract has not been established.
-    These validation/overflow exceptions are StatCraft safeguards, not recovered
-    native error behavior. No implicit rank tolerance or regularization is added.
+    For an ``n x n`` upper triangular matrix ``U``, element ``U[i, j]``
+    (``0 <= i <= j < n``) is stored at index ``j * (j + 1) // 2 + i``, requiring
+    ``len(packed) == n * (n + 1) // 2`` and ``n == len(rhs) >= 1``. An exact
+    zero diagonal returns ``TriangularResult(j, rhs_copy)`` at the first
+    zero-based singular diagonal ``j``; successful solves return
+    ``TriangularResult(-1, solution)`` via ``scipy.linalg.solve_triangular``.
     """
     if not isinstance(transpose, bool):
         raise TypeError("transpose must be Boolean.")
@@ -233,25 +250,27 @@ def packed_triangular_solve(packed: Sequence[float], rhs: Sequence[float],
     if n < 1 or len(packed) != n * (n + 1) // 2:
         raise ValueError("A nonempty RHS and exactly n*(n+1)/2 packed entries are required.")
     data = [_finite(v, "Packed matrix value") for v in packed]
-    x = [_finite(v, "Right-hand-side value") for v in rhs]
+    rhs_values = [_finite(v, "Right-hand-side value") for v in rhs]
 
-    def at(i, j):
-        return data[j * (j + 1) // 2 + i]
+    upper = np.zeros((n, n), dtype=float)
+    for j in range(n):
+        col_offset = j * (j + 1) // 2
+        for i in range(j + 1):
+            upper[i, j] = data[col_offset + i]
 
     for j in range(n):
-        if at(j, j) == 0.0:
-            return TriangularResult(j, x)
-    if not transpose:
-        for j in range(n - 1, -1, -1):
-            x[j] /= at(j, j)
-            for i in range(j):
-                x[i] -= x[j] * at(i, j)
-    else:
-        for j in range(n):
-            subtotal = 0.0
-            for i in range(j):
-                subtotal += at(i, j) * x[i]
-            x[j] = (x[j] - subtotal) / at(j, j)
-    if not all(math.isfinite(v) for v in x):
+        if upper[j, j] == 0.0:
+            return TriangularResult(j, rhs_values)
+
+    with np.errstate(over="ignore", under="ignore"):
+        solved = scipy_linalg.solve_triangular(
+            upper,
+            np.asarray(rhs_values, dtype=float),
+            trans="T" if transpose else "N",
+            lower=False,
+            check_finite=False,
+        )
+    solution = [_canonical_zero(float(v)) for v in solved]
+    if not all(math.isfinite(v) for v in solution):
         raise OverflowError("Triangular solve arithmetic exceeded binary64 range.")
-    return TriangularResult(-1, x)
+    return TriangularResult(-1, solution)

@@ -7728,6 +7728,8 @@ class Presenter:
             result = engine.weibull_cdf(value, shape, scale, location)
         else:
             raise ValueError("Choose Weibull PDF, CDF or mean.")
+        if result is not None and not math.isfinite(result):
+            raise ValueError("Weibull PDF is unbounded at the location boundary when shape < 1.")
         return self._record("Weibull " + method.upper(),
                             {"shape": shape, "scale": scale, "location": location,
                              "value": value if method != "mean" else "not applicable", "result": result})
@@ -8833,7 +8835,7 @@ def format_entry(entry):
     if isinstance(result, dict) and not result.get("paired_t") and (result.get("two_sample_t") is True or ("t_statistic" in result and "sample1" in result and "sample2" in result)):
         from .two_sample_t_report import format_two_sample_t_report
         return format_two_sample_t_report(entry)
-    if isinstance(result, dict) and (result.get("test_equal_variances") is True or "individual_confidence_level" in (result.get("result") or {})):
+    if isinstance(result, dict) and (result.get("test_equal_variances") is True or (isinstance(result.get("result"), dict) and "individual_confidence_level" in result["result"])):
         from .equal_variances_report import format_equal_variances_report
         return title + format_equal_variances_report(entry)
     if isinstance(result, dict) and result.get("variance_test") is True:
