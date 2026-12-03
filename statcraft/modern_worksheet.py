@@ -619,6 +619,9 @@ class FrozenWorksheetView(QTableView):
         super().__init__(owner)
         self.worksheet_owner = owner
         self._syncing = False
+        self.hide()
+        self.horizontalHeader().hide()
+        self.verticalHeader().hide()
         self.setModel(owner.model())
         self.setSelectionModel(owner.selectionModel())
         self.setItemDelegate(WorksheetDelegate(self, owner.navigate, is_column_names=column_names))
@@ -632,12 +635,9 @@ class FrozenWorksheetView(QTableView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
         self.setVerticalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
-        self.horizontalHeader().hide()
-        self.verticalHeader().hide()
         self.pressed.connect(lambda idx: owner.cellPressed.emit(idx.row(), idx.column()))
         self.clicked.connect(lambda idx: owner.cellClicked.emit(idx.row(), idx.column()))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.hide()
 
     def mirror_header(self, source):
         header = WorksheetHeaderView(source.orientation(), self)
