@@ -2172,6 +2172,13 @@ class ModernWindow(QMainWindow):
     def _create_actions(self):
         bar = self.menuBar()
         self._populate_minitab_menubar(bar)
+        from .command_palette import MenuPathLocator, ToolSearchBar
+        is_dark_bar = bool(getattr(self, "_dark_mode", False))
+        self.menu_locator = MenuPathLocator(self, bar, dark_mode=is_dark_bar)
+        self.tool_search_bar = ToolSearchBar(
+            self, bar, self.menu_locator, icon=tool_icon("find"), dark_mode=is_dark_bar
+        )
+        bar.setCornerWidget(self.tool_search_bar, Qt.Corner.TopRightCorner)
 
         self.cancel_action = QAction(tool_icon("cancel"), "Cancel", self)
         self.cancel_action.setToolTip("Cancel active edit / operation")
@@ -2370,6 +2377,14 @@ class ModernWindow(QMainWindow):
         else:
             self._populate_minitab_menubar(bar)
 
+        if hasattr(self, "menu_locator"):
+            self.menu_locator.clear()
+        if hasattr(self, "tool_search_bar"):
+            self.tool_search_bar.hide_popup()
+            self.tool_search_bar.invalidate_cache()
+            if bar.cornerWidget(Qt.Corner.TopRightCorner) is not self.tool_search_bar:
+                bar.setCornerWidget(self.tool_search_bar, Qt.Corner.TopRightCorner)
+
         is_dark = getattr(self, "_dark_mode", False)
         if hasattr(self, "_update_mode_button_styles"):
             self._update_mode_button_styles()
@@ -2449,6 +2464,10 @@ class ModernWindow(QMainWindow):
             self._r_explorer_panel.set_dark_mode(is_dark)
         if hasattr(self, "graph_options_pane") and self.graph_options_pane is not None:
             self.graph_options_pane.set_dark_mode(is_dark)
+        if hasattr(self, "menu_locator") and self.menu_locator is not None:
+            self.menu_locator.apply_theme(is_dark)
+        if hasattr(self, "tool_search_bar") and self.tool_search_bar is not None:
+            self.tool_search_bar.apply_theme(is_dark)
         if getattr(self, "selected_entry", None) is not None and not getattr(self, "_refreshing", False):
             self.show_result(self.selected_entry)
         elif hasattr(self, "_active_chart_widget") and self._active_chart_widget is not None:
@@ -4422,6 +4441,10 @@ class ModernWindow(QMainWindow):
                 self.r_workbench.shutdown(wait=True)
             # Tab/header signals and timers can fire while Qt dismantles child widgets.
             self._refreshing = True
+            if hasattr(self, "menu_locator") and self.menu_locator is not None:
+                self.menu_locator.clear()
+            if hasattr(self, "tool_search_bar") and self.tool_search_bar is not None:
+                self.tool_search_bar.hide_popup()
             for timer in self.findChildren(QTimer):
                 try:
                     timer.stop()
@@ -7190,7 +7213,14 @@ class ModernWindow(QMainWindow):
             if callable(target):
                 target(*dlg.chosen_args)
 
+    def locate_menu_tool(self, entry):
+        if hasattr(self, "menu_locator") and self.menu_locator is not None:
+            self.menu_locator.locate(entry)
+
     def open_command_palette(self):
+        if hasattr(self, "tool_search_bar") and self.tool_search_bar is not None:
+            self.tool_search_bar.focus_search()
+            return
         from .command_palette import CommandPaletteDialog, collect_menu_actions
         actions = collect_menu_actions(self.menuBar())
         dlg = CommandPaletteDialog(self, actions, dark_mode=bool(getattr(self, "_dark_mode", False)))
