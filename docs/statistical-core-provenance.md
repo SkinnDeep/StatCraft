@@ -28,7 +28,7 @@ All nine entries below are **historical** identifiers carried in `statcraft/engi
 | `power_adapter` | `ev_1a803e63c0531defc1fe80ca6da4b4a4c6fb7dbb0a59ee4d367761ed1d13f92f` | Unavailable / unverified | `statcraft/engine.py:power_adapter` (replaced with `math.pow` + finite validation) |
 | `exp_adapter` | `ev_f5764b7954a139bb919e3ca09b9ebd27315b344f3b30a14cb36b8403508834da` | Unavailable / unverified | `statcraft/engine.py:exp_adapter` (replaced with `math.exp` + finite validation) |
 | `exponential_cdf` | `ev_0b337cb70c89e53efc1a2f1f7b5e8bd7bf4c60e01c988c0bea0335506c6cf2ae` | Unavailable / unverified | **Historical entry only** — no `exponential_cdf` routine exists in `statcraft/engine.py` at `3e289e4` or on `main`; the exponential special case is served by `weibull_cdf(..., shape=1.0)` in `statcraft/engine.py` and by `scipy.stats.expon(scale=...)` in `statcraft/probability.py`. |
-| `givens` | `ev_7167ae8179c290c60a78c80b5881e5f6cbc007017914f2d7123d310e703f36a1` | Unavailable / unverified | `statcraft/engine.py:givens_rotation` (replaced with `scipy.linalg.blas.drotg` + BLAS `DROTG` `r`/`z` translation) |
+| `givens` | `ev_7167ae8179c290c60a78c80b5881e5f6cbc007017914f2d7123d310e703f36a1` | Unavailable / unverified | `statcraft/engine.py:givens_rotation` (independent scaled implementation of the BLAS `DROTG` convention) |
 | `triangular_solve` | `ev_56ed0c9049428e0f66ccc6a65f8a6a5c4aefa80339da4e9fdce9f0d526e42856` | Unavailable / unverified | `statcraft/engine.py:packed_triangular_solve` (replaced with validated column-major unpacking + `scipy.linalg.solve_triangular`) |
 
 ---
@@ -117,9 +117,9 @@ No third-party source code was copied or adapted directly into `statcraft/engine
 ### 4. Givens plane rotation
 
 - **Symbols & paths:** `statcraft/engine.py`: `GivensResult`, `givens_rotation`
-- **Source classification:** **Library call** (`scipy.linalg.blas.drotg`) + **Independently implemented formula** (explicit calculation of `r = c*a + s*b`, BLAS `DROTG` compact scalar `z` translation, finite/overflow validation, canonical `+0.0`)
+- **Source classification:** **Independently implemented formula** (scaled rotation coefficients, signed radius using Python's `math.hypot`, BLAS `DROTG` compact scalar `z`, finite/overflow validation, canonical `+0.0`)
 - **Source references (retrieved `2026-12-01`):**
-  - SciPy BLAS documentation (`scipy.linalg.blas.drotg`, `SciPy >= 1.10.0`, verified `1.18.1`): <https://docs.scipy.org/doc/scipy/reference/linalg.blas.html>
+  - Python standard library (`math.hypot`): <https://docs.python.org/3/library/math.html#math.hypot>
   - Netlib LAPACK/BLAS documentation (`DROTG` / `DLARTG`): <https://www.netlib.org/lapack/explore-html/>
 - **What the sources supplied:**
   - Standard BLAS Level 1 `DROTG` plane rotation convention satisfying:
@@ -130,10 +130,10 @@ No third-party source code was copied or adapted directly into `statcraft/engine
     - Example mixed-sign pair `(3, -4)`: now returns `(-5.0, -0.6, 0.8, -1.6666666666666667)` (BLAS `DROTG`) instead of `(5.0, 0.6, -0.8, 1.6666666666666667)`.
     - `(0, -4)` and `(-0.0, -4)`: now both return `(-4.0, 0.0, 1.0, 1.0)` with canonical `+0.0` normalization.
     - `(0, 0)`: now returns `(0.0, 1.0, 0.0, 0.0)` instead of `(0.0, 1.0, 0.0, 1.0)`.
-    - Subnormal pairs (e.g., `(1e-310, -1e-310)` and `(MIN_NORMAL, 0)`): `drotg` computes scaled rotations accurately rather than collapsing values at `<= sys.float_info.min` to `(0, 1, 0, ...)`.
+    - Subnormal pairs (e.g., `(1e-310, -1e-310)`): the coefficients are computed from scaled inputs, and the radius is rounded separately. Radii that overflow binary64 raise `OverflowError`.
   - No production callers in `statcraft/` call `givens_rotation` outside `statcraft/engine.py` and `tests/test_engine.py`.
 - **Test evidence:** `tests/test_engine.py`: `GivensAnalyticalChecks` (verifies exact octant/axis cases, rotation identities `c^2 + s^2 = 1`, `c*b - s*a = 0`, `c*a + s*b = r`, `|r| = hypot(a, b)`, BLAS `z` reconstruction of `(c, s)`, subnormal/large pairs, invalid inputs, and radius overflow).
-- **Remaining uncertainty:** `scipy.linalg.blas.drotg` wraps the linked BLAS backend; if a future caller assumes `(0, 0)` yields `z = 1`, it must update to BLAS `DROTG` (`z = 0`, `c = 1`, `s = 0`).
+- **Zero pair:** `(0, 0)` yields `z = 0`, `c = 1`, `s = 0` under the BLAS `DROTG` convention.
 
 ### 5. Packed upper-triangular linear solve
 

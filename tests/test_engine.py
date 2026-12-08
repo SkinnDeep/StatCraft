@@ -215,6 +215,12 @@ class WeibullAnalyticalChecks(unittest.TestCase):
 
 
 class GivensAnalyticalChecks(unittest.TestCase):
+    def test_radius_rounds_correctly_for_smallest_subnormal_pair(self):
+        smallest = math.ulp(0.0)
+        result = givens_rotation(smallest, -smallest)
+        self.assertEqual(result.r, -smallest)
+        self.assertAlmostEqual(result.c ** 2 + result.s ** 2, 1.0, places=14)
+
     def test_blas_drotg_convention_identities_and_z_reconstruction(self):
         exact_cases = (
             (3, 4, 5.0, 0.6, 0.8),

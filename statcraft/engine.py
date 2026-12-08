@@ -10,8 +10,8 @@ NumPy, and SciPy APIs (see ``docs/statistical-core-provenance.md``):
 - Exponential and power adapters: Python ``math.exp`` and ``math.pow``.
 - Weibull PDF, CDF/SF, and mean: NIST/SEMATECH e-Handbook Section 1.3.6.6.8
   parameterization via ``scipy.stats.weibull_min``.
-- Givens plane rotation: BLAS Level 1 ``DROTG`` convention via
-  ``scipy.linalg.blas.drotg`` with explicit translation of ``r`` and ``z``.
+- Givens plane rotation: BLAS Level 1 ``DROTG`` convention with scaled
+  coefficients and a radius computed by ``math.hypot``.
 - Packed upper-triangular solve: column-major packed interface solved via
   ``scipy.linalg.solve_triangular`` after validated unpacking.
 """
@@ -22,7 +22,6 @@ from typing import Iterable, List, NamedTuple, Optional, Sequence
 
 import numpy as np
 from scipy import linalg as scipy_linalg, stats as scipy_stats
-from scipy.linalg import blas as scipy_blas
 
 
 # Observed external MWX/MPX numeric missing-value sentinel (format compatibility only).
@@ -198,8 +197,8 @@ class GivensResult(NamedTuple):
 def givens_rotation(a: float, b: float) -> GivensResult:
     """Generate a Givens plane rotation using the BLAS ``DROTG`` convention.
 
-    Wraps ``scipy.linalg.blas.drotg(a, b)`` so that ``[c, s; -s, c] @ [a, b]
-    = [r, 0]``, with ``r = c*a + s*b`` and compact BLAS recovery scalar ``z``
+    The rotation satisfies ``[c, s; -s, c] @ [a, b] = [r, 0]``, with
+    ``r = c*a + s*b`` and compact BLAS recovery scalar ``z``
     (``0.0`` when ``a == b == 0.0``; ``s`` when ``|a| > |b|``; ``1.0 / c`` when
     ``|b| >= |a|`` and ``1.0 / c`` is finite; else ``1.0``). Signed-zero inputs
     are canonicalized to ``+0.0``; non-finite or sentinel inputs raise
@@ -209,13 +208,20 @@ def givens_rotation(a: float, b: float) -> GivensResult:
     b = _finite(b, "Givens b")
     if a == 0.0 and b == 0.0:
         return GivensResult(0.0, 1.0, 0.0, 0.0)
-    c_raw, s_raw = scipy_blas.drotg(a, b)
-    c = _canonical_zero(float(c_raw))
-    s = _canonical_zero(float(s_raw))
-    r = c * a + s * b
-    if not math.isfinite(r):
+    magnitude = math.hypot(a, b)
+    if not math.isfinite(magnitude):
         raise OverflowError("Givens rotation radius exceeds binary64 range.")
-    if abs(a) > abs(b):
+
+    a_dominates = abs(a) > abs(b)
+    dominant = a if a_dominates else b
+    r = math.copysign(magnitude, dominant)
+    # Normalize before forming the coefficients so a subnormal radius never
+    # becomes their denominator. The signed scale also supplies the DROTG sign.
+    scaled_a, scaled_b = a / dominant, b / dominant
+    scaled_radius = math.hypot(scaled_a, scaled_b)
+    c = _canonical_zero(scaled_a / scaled_radius)
+    s = _canonical_zero(scaled_b / scaled_radius)
+    if a_dominates:
         z = s
     elif c != 0.0:
         inv_c = 1.0 / c
