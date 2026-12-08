@@ -80,6 +80,7 @@
     .row { display: grid; grid-template-columns: minmax(10rem, .72fr) minmax(0, 1.28fr); align-items: baseline; gap: .5rem 1.5rem; padding-block: 1.2rem; border-top: 1px solid var(--rule); }
     .row:last-child { border-bottom: 1px solid var(--rule); }
     .row-links { display: flex; flex-wrap: wrap; gap: 0 1.2rem; margin-top: .2rem; }
+    .install-note { margin-top: .35rem; font-size: .9rem; }
     .gallery { background: var(--panel); }
     .gallery-picks { display: grid; margin-top: 1.5rem; border-block: 1px solid var(--rule); }
     .gallery-picks[hidden] { display: none; }
@@ -251,7 +252,7 @@
     </section>
 
     <section id="install" class="band" aria-labelledby="install-title">
-      <div class="wrap section-grid">
+      <div class="wrap section-grid" id="download">
         <div class="section-head" id="releases">
           <h2 id="install-title">Download StatCraft</h2>
           <p><span id="release-card-title">StatCraft v122.1.0</span> <time id="release-card-date"></time></p>
@@ -265,15 +266,17 @@
                 <a id="link-win-setup" href="https://github.com/SkinnDeep/StatCraft/releases/download/v122.1.0/StatCraft-Setup-v122.1.0-Windows-x64.exe">Installer (.exe)</a>
                 <a id="link-win-portable" href="https://github.com/SkinnDeep/StatCraft/releases/download/v122.1.0/StatCraft-v122.1.0-Windows-x64.exe">Portable (.exe)</a>
               </div>
+              <p class="install-note">For a silent install, run the downloaded installer with <code>--silent</code>.</p>
             </div>
           </div>
           <div class="row">
             <h3>macOS</h3>
-            <div><p>Choose your processor, then drag StatCraft to Applications.</p>
+            <div><p>Choose your processor. Open the disk image or extract the ZIP, then drag StatCraft to Applications.</p>
               <div class="row-links">
                 <a id="link-macos-arm64" href="https://github.com/SkinnDeep/StatCraft/releases/download/v122.1.0/StatCraft-v122.1.0-macOS-arm64.dmg">Apple Silicon (.dmg)</a>
                 <a id="link-macos-x64" href="https://github.com/SkinnDeep/StatCraft/releases/download/v122.1.0/StatCraft-v122.1.0-macOS-x86_64.dmg">Intel (.dmg)</a>
               </div>
+              <p class="install-note">If macOS shows a warning on first launch, see <a href="https://support.apple.com/en-us/102445">Apple’s guidance on opening downloaded apps</a>.</p>
             </div>
           </div>
           <div class="row">
