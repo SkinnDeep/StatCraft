@@ -1133,6 +1133,8 @@ class Presenter:
             y_index=result['y_index'],
             options=copy.deepcopy(result['options']),
         )
+        from .model_trace import build_model_trace
+        result['model_trace'] = build_model_trace(self.worksheet, 'operating_window_3d', parameters, result)
         return self._record(result['title'], result, recipe={'action': 'operating_window_3d', 'parameters': parameters})
 
     def operating_window_sensitivity(

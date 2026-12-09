@@ -24,6 +24,8 @@ SUPPORTED = {
     'paired_t',
     'correlation',
     'fitted_line_plot',
+    'operating_window_3d',
+    'evaluate_confirmation_runs',
 }
 
 
@@ -99,6 +101,15 @@ def supports(entry):
     if action == 'time_weighted_control_chart':
         ct = str(result.get('chart_type', '')).upper()
         return result.get('analysis') == 'time_weighted_control' and ct in ('EWMA', 'CUSUM')
+    if action == 'operating_window_3d':
+        return (
+            result.get('analysis') == 'operating_window_3d'
+            and isinstance(result.get('predicted_optimum'), dict)
+            and isinstance(result.get('robust_setting'), dict)
+            and bool(result.get('responses'))
+        )
+    if action == 'evaluate_confirmation_runs':
+        return result.get('analysis') == 'confirmation_evaluation' and bool(result.get('comparisons'))
     return True
 
 
@@ -120,6 +131,8 @@ def tab_name(entry):
         'twoway_anova': 'Verify_TwoWayANOVA.R',
         'correlation': 'Verify_Correlation.R',
         'fitted_line_plot': 'Verify_FittedLine.R',
+        'operating_window_3d': 'Verify_OperatingWindow.R',
+        'evaluate_confirmation_runs': 'Verify_Confirmation.R',
     }.get(action, 'Verify_OLS.R')
 
 
@@ -2776,6 +2789,216 @@ abline(h = 0, col = "#2E8B57")
 """
 
 
+def _build_operating_window_script(sheet, entry):
+    from .optimizer import _fit_model_bundle
+
+    result = entry.get('result', {})
+    responses = result.get('responses') or []
+    drifts_map = {
+        str(d['name']): float(d.get('delta', 0.0))
+        for d in (result.get('drifts') or [])
+    }
+
+    lines = [
+        '# Self-contained base-R verification for StatCraft 3D Operating Window',
+        '# Requires base R only (no external CRAN packages).',
+        '',
+        'raw_margin <- function(val, lo, hi) {',
+        '  m <- numeric(0)',
+        '  if (!is.na(lo)) m <- c(m, val - lo)',
+        '  if (!is.na(hi)) m <- c(m, hi - val)',
+        '  if (length(m) == 0L) Inf else min(m)',
+        '}',
+        '',
+    ]
+
+    metrics = []
+    actual_exprs = []
+
+    for r_k, r_spec in enumerate(responses, 1):
+        bundle = _fit_model_bundle(sheet, r_spec['model_recipe'])
+        m_res = bundle['result']
+        if bundle['action'] not in ('analyze_response_surface', 'analyze_factorial', 'analyze_factorial_terms', 'multiple_regression'):
+            raise ValueError(f"R verification for Operating Window supports continuous RSM, factorial, and OLS models (got {bundle['action']!r}).")
+        if any(p.get('kind') != 'number' for p in bundle['predictors']):
+            raise ValueError('R verification for Operating Window supports continuous numeric predictors.')
+        if m_res.get('block_index') is not None or m_res.get('include_blocks'):
+            raise ValueError('R verification for Operating Window supports unblocked source models.')
+
+        rows = list(m_res['row_indices'])
+        y_col = sheet.columns[int(bundle['response_index'])]
+        y_vals = [float(normalize_numeric(y_col.values[r])) for r in rows]
+        preds = bundle['predictors']
+        pred_names = [p['name'] for p in preds]
+
+        if bundle['action'] == 'multiple_regression':
+            codes = [{'center': 0.0, 'half_range': 1.0} for _ in preds]
+            terms = [(i,) for i in range(len(preds))]
+        else:
+            codes = m_res['coding_information']
+            terms = m_res['terms']
+
+        encoded = [
+            [(float(normalize_numeric(sheet.columns[int(p['index'])].values[r])) - float(c['center'])) / float(c['half_range']) for r in rows]
+            for p, c in zip(preds, codes)
+        ]
+        design_cols = []
+        for term in terms:
+            vec = [1.0] * len(rows)
+            for idx in term:
+                vec = [a * b for a, b in zip(vec, encoded[idx])]
+            design_cols.append(vec)
+
+        centers_r = _vector([float(c['center']) for c in codes])
+        halves_r = _vector([float(c['half_range']) for c in codes])
+        deltas_r = _vector([drifts_map.get(name, 0.0) for name in pred_names])
+        terms_r = 'list(' + ', '.join('c(' + ', '.join(f'{i + 1}L' for i in t) + ')' for t in terms) + ')'
+        design_vectors = ',\n  '.join(_vector(col) for col in design_cols)
+
+        lines.extend([
+            f'# --- Response {r_k}: {r_spec["response_name"]} ---',
+            f'y_{r_k} <- {_vector(y_vals)}',
+            f'xmat_{r_k} <- cbind(\n  {design_vectors}\n)',
+            f'colnames(xmat_{r_k}) <- paste0("Term", seq_len(ncol(xmat_{r_k})))',
+            f'df_{r_k} <- data.frame(y = y_{r_k}, xmat_{r_k})',
+            f'fit_{r_k} <- lm(reformulate(colnames(xmat_{r_k}), response = "y"), data = df_{r_k})',
+            f'centers_{r_k} <- {centers_r}',
+            f'halves_{r_k} <- {halves_r}',
+            f'deltas_{r_k} <- {deltas_r}',
+            f'terms_{r_k} <- {terms_r}',
+            f'design_df_{r_k} <- function(mat_nat) {{',
+            f'  z <- sweep(sweep(as.matrix(mat_nat), 2L, centers_{r_k}, "-"), 2L, halves_{r_k}, "/")',
+            f'  out <- matrix(1.0, nrow = nrow(z), ncol = length(terms_{r_k}))',
+            f'  for (j in seq_along(terms_{r_k})) {{',
+            f'    for (idx in terms_{r_k}[[j]]) out[, j] <- out[, j] * z[, idx]',
+            '  }',
+            f'  colnames(out) <- paste0("Term", seq_along(terms_{r_k}))',
+            '  as.data.frame(out)',
+            '}',
+        ])
+
+        lo_r = _r_num(r_spec.get('lower'))
+        hi_r = _r_num(r_spec.get('upper'))
+        for cand_key in ('predicted_optimum', 'robust_setting'):
+            cand = result[cand_key]
+            cand_resp = next(rr for rr in cand['responses'] if rr['response_name'] == r_spec['response_name'])
+            pt_vals = [float(cand['factors'][name]) for name in pred_names]
+            pt_r = _vector(pt_vals)
+            pfx = f'{cand_key}_{r_k}'
+            lines.extend([
+                f'{pfx}_pt <- matrix({pt_r}, nrow = 1L)',
+                f'{pfx}_pred <- predict(fit_{r_k}, newdata = design_df_{r_k}({pfx}_pt), se.fit = TRUE)',
+                f'{pfx}_fit <- unname({pfx}_pred$fit[1L])',
+                f'{pfx}_se <- unname({pfx}_pred$se.fit[1L])',
+                f'{pfx}_grid_list <- lapply(seq_along(deltas_{r_k}), function(j) {{',
+                f'  if (deltas_{r_k}[j] > 0) c({pfx}_pt[1L, j] - deltas_{r_k}[j], {pfx}_pt[1L, j], {pfx}_pt[1L, j] + deltas_{r_k}[j]) else {pfx}_pt[1L, j]',
+                '})',
+                f'{pfx}_corners <- as.matrix(expand.grid({pfx}_grid_list))',
+                f'{pfx}_cpreds <- unname(predict(fit_{r_k}, newdata = design_df_{r_k}({pfx}_corners)))',
+                f'{pfx}_dmin <- min({pfx}_cpreds)',
+                f'{pfx}_dmax <- max({pfx}_cpreds)',
+                f'{pfx}_nom_m <- raw_margin({pfx}_fit, {lo_r}, {hi_r})',
+                f'{pfx}_wst_m <- min(vapply({pfx}_cpreds, function(v) raw_margin(v, {lo_r}, {hi_r}), numeric(1)))',
+            ])
+            lbl = f"{cand['label']} / {r_spec['response_name']}"
+            metrics.extend([
+                (f'{lbl} (Fit)', cand_resp['fit']),
+                (f'{lbl} (SE Fit)', cand_resp['se_fit']),
+                (f'{lbl} (Drift Min)', cand_resp['drift_min']),
+                (f'{lbl} (Drift Max)', cand_resp['drift_max']),
+                (f'{lbl} (Nominal Margin)', cand_resp['nominal_margin']),
+                (f'{lbl} (Worst Drift Margin)', cand_resp['worst_drift_margin']),
+            ])
+            actual_exprs.extend([
+                f'{pfx}_fit', f'{pfx}_se', f'{pfx}_dmin', f'{pfx}_dmax', f'{pfx}_nom_m', f'{pfx}_wst_m',
+            ])
+
+    lines.extend([
+        '',
+        'expected <- ' + _vector([v for _, v in metrics]),
+        'actual <- c(' + ', '.join(actual_exprs) + ')',
+        'difference <- abs(actual - expected)',
+        'matches <- difference <= 1e-5',
+        'comparison <- data.frame(',
+        '  Metric = ' + _r_str_vector([k for k, _ in metrics]) + ',',
+        '  StatCraft = expected, R = actual, Difference = difference, WithinTolerance = matches',
+        ')',
+        'print(comparison, row.names = FALSE, digits = 10)',
+        'cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")',
+    ])
+    return '\n'.join(lines) + '\n'
+
+
+def _build_confirmation_script(sheet, entry):
+    result = entry.get('result', {})
+    comparisons = result.get('comparisons') or []
+    lines = [
+        '# Self-contained base-R verification for StatCraft Confirmation Run Evaluation',
+        '# Requires base R only (no external CRAN packages).',
+        '',
+    ]
+    metrics = []
+    actual_exprs = []
+    plot_items = []
+    for idx, row in enumerate(comparisons, 1):
+        obs = [float(v) for v in (row.get('observed_values') or [])]
+        fit = float(row['fit'])
+        pi_lo = float(row['confirm_pi_low'])
+        pi_hi = float(row['confirm_pi_high'])
+        lo = row.get('lower')
+        hi = row.get('upper')
+        lbl = f"{row['setting_label']} / {row['response_name']}"
+        lines.extend([
+            f'obs_{idx} <- {_vector(obs)}',
+            f'mean_{idx} <- mean(obs_{idx})',
+            f'sd_{idx} <- if (length(obs_{idx}) >= 2L) sd(obs_{idx}) else NA_real_',
+            f'resid_{idx} <- mean_{idx} - {repr(fit)}',
+            f'in_pi_{idx} <- as.numeric((mean_{idx} >= {repr(pi_lo)} - 1e-12) && (mean_{idx} <= {repr(pi_hi)} + 1e-12))',
+            f'lo_{idx} <- {_r_num(lo)}',
+            f'hi_{idx} <- {_r_num(hi)}',
+            f'in_spec_{idx} <- as.numeric((is.na(lo_{idx}) || mean_{idx} >= lo_{idx} - 1e-12) && (is.na(hi_{idx}) || mean_{idx} <= hi_{idx} + 1e-12))',
+            f'confirmed_{idx} <- as.numeric((in_pi_{idx} == 1) && (in_spec_{idx} == 1))',
+        ])
+        metrics.extend([
+            (f'{lbl} (Obs Mean)', row['observed_mean']),
+            (f'{lbl} (Residual)', row['residual']),
+            (f'{lbl} (In Confirm PI)', 1.0 if row['mean_in_confirm_pi'] else 0.0),
+            (f'{lbl} (In Spec)', 1.0 if row['mean_in_spec'] else 0.0),
+            (f'{lbl} (Confirmed)', 1.0 if row['confirmed'] else 0.0),
+        ])
+        actual_exprs.extend([
+            f'mean_{idx}', f'resid_{idx}', f'in_pi_{idx}', f'in_spec_{idx}', f'confirmed_{idx}',
+        ])
+        if row.get('observed_sd') is not None:
+            metrics.append((f'{lbl} (Obs StDev)', row['observed_sd']))
+            actual_exprs.append(f'sd_{idx}')
+        plot_items.append((lbl, f'mean_{idx}', pi_lo, pi_hi))
+
+    lines.extend([
+        '',
+        'expected <- ' + _vector([v for _, v in metrics]),
+        'actual <- c(' + ', '.join(actual_exprs) + ')',
+        'difference <- abs(actual - expected)',
+        'matches <- difference <= 1e-6',
+        'comparison <- data.frame(',
+        '  Metric = ' + _r_str_vector([k for k, _ in metrics]) + ',',
+        '  StatCraft = expected, R = actual, Difference = difference, WithinTolerance = matches',
+        ')',
+        'print(comparison, row.names = FALSE, digits = 10)',
+        'cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")',
+    ])
+    if plot_items:
+        lbl0, m0, p0_lo, p0_hi = plot_items[0]
+        lines.extend([
+            f'ylim <- range(c(obs_1, {repr(p0_lo)}, {repr(p0_hi)}), finite = TRUE)',
+            f'plot(seq_along(obs_1), obs_1, pch = 19, col = "#25729C", ylim = ylim,',
+            f'     xlab = "Confirmation Run", ylab = {json.dumps(lbl0, ensure_ascii=False)}, main = "Confirmation Runs vs Prediction Interval")',
+            f'abline(h = c({repr(p0_lo)}, {repr(p0_hi)}), col = "#C0392B", lty = 2)',
+            f'abline(h = {m0}, col = "#2E8B57", lwd = 2)',
+        ])
+    return '\n'.join(lines) + '\n'
+
+
 def build_script(presenter, entry):
     recipe = entry.get('recipe', {})
     action = recipe.get('action')
@@ -2816,4 +3039,8 @@ def build_script(presenter, entry):
         return _build_correlation_script(sheet, entry)
     if action == 'fitted_line_plot':
         return _build_fitted_line_script(sheet, entry)
+    if action == 'operating_window_3d':
+        return _build_operating_window_script(sheet, entry)
+    if action == 'evaluate_confirmation_runs':
+        return _build_confirmation_script(sheet, entry)
     return _build_ols_script(sheet, entry)

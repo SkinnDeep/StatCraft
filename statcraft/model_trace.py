@@ -512,6 +512,66 @@ def build_model_trace(
             'p_b': _finite_float(result.get('p_b')),
             'p_ab': _finite_float(result.get('p_ab')),
         }
+
+    elif action == 'operating_window_3d':
+        model_family = 'operating_window_3d'
+        observations = []
+        omitted_rows = []
+        candidates = [result.get('predicted_optimum'), result.get('robust_setting')]
+        if isinstance(result.get('selected_setting'), dict):
+            candidates.append(result['selected_setting'])
+        obs_counter = 1
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            cand_label = cand.get('label', cand.get('key', 'Candidate'))
+            extrap = bool(cand.get('outside_design_region'))
+            for resp in (cand.get('responses') or []):
+                flags = []
+                if extrap:
+                    flags.append('EXTRAP')
+                if not resp.get('drift_feasible'):
+                    flags.append('DRIFT_FAIL')
+                elif not resp.get('nominal_feasible'):
+                    flags.append('NOM_FAIL')
+                observations.append({
+                    'row': obs_counter,
+                    'id': f"{cand_label} · {resp.get('response_name', 'Response')}",
+                    'y': _finite_float(resp.get('nominal_margin')),
+                    'fit': _finite_float(resp.get('fit')),
+                    'residual': _finite_float(resp.get('worst_drift_margin')),
+                    'se_fit': _finite_float(resp.get('se_fit')),
+                    'drift_min': _finite_float(resp.get('drift_min')),
+                    'drift_max': _finite_float(resp.get('drift_max')),
+                    'lower': _finite_float(resp.get('lower')),
+                    'upper': _finite_float(resp.get('upper')),
+                    'nominal_feasible': bool(resp.get('nominal_feasible')),
+                    'drift_feasible': bool(resp.get('drift_feasible')),
+                    'setting_label': cand_label,
+                    'limiting_response': cand.get('limiting_response', ''),
+                    'flags': ', '.join(flags),
+                    'inputs': dict(cand.get('factors') or {}),
+                })
+                obs_counter += 1
+        ws_sum = result.get('window_summary') or {}
+        opt = result.get('predicted_optimum') or {}
+        rob = result.get('robust_setting') or {}
+        settings = {
+            'x_factor': result.get('x_name', ''),
+            'y_factor': result.get('y_name', ''),
+            'responses': ', '.join(r.get('response_name', '') for r in (result.get('responses') or [])),
+            'drifts': ', '.join(f"{d.get('name')} ±{d.get('delta')}" for d in (result.get('drifts') or [])),
+        }
+        summary = {
+            'n_analyzed': len(observations),
+            'n_omitted': 0,
+            'drift_feasible_pct': _finite_float(ws_sum.get('drift_feasible_pct')),
+            'nominal_feasible_cells': ws_sum.get('nominal_feasible_cells'),
+            'drift_feasible_cells': ws_sum.get('drift_feasible_cells'),
+            'opt_min_drift_margin': _finite_float(opt.get('min_drift_margin')),
+            'robust_min_drift_margin': _finite_float(rob.get('min_drift_margin')),
+            'robust_limiting_response': rob.get('limiting_response', ''),
+        }
     else:
         raise ValueError(f'Model traceability does not support action {action!r}.')
 
@@ -592,9 +652,20 @@ def format_model_trace_summary(trace: dict[str, Any], resolved: dict[str, Any]) 
     else:
         flag_note = f"  [Flag: {rec['flags']}]" if rec.get('flags') else ''
         lines.append(f"{rec.get('id', 'Observation')}{flag_note}")
-        lines.append(f"Observed (Y):         {rec['y']:.6g}" if rec.get('y') is not None else 'Observed (Y):         *')
-        lines.append(f"Fitted Value (Fit):   {rec['fit']:.6g}" if rec.get('fit') is not None else 'Fitted Value (Fit):   *')
-        lines.append(f"Residual (Y - Fit):   {rec['residual']:.6g}" if rec.get('residual') is not None else 'Residual (Y - Fit):   *')
+        if trace.get('model_family') == 'operating_window_3d':
+            lines.append(f"Predicted Mean (Fit):     {rec['fit']:.6g}" if rec.get('fit') is not None else 'Predicted Mean (Fit):     *')
+            if rec.get('se_fit') is not None:
+                lines.append(f"SE of Fit:                {rec['se_fit']:.6g}")
+            if rec.get('drift_min') is not None and rec.get('drift_max') is not None:
+                lines.append(f"Drift Range:              [{rec['drift_min']:.6g}, {rec['drift_max']:.6g}]")
+            lines.append(f"Nominal Spec Margin:      {rec['y']:.6g}" if rec.get('y') is not None else 'Nominal Spec Margin:      *')
+            lines.append(f"Worst-Case Drift Margin:  {rec['residual']:.6g}" if rec.get('residual') is not None else 'Worst-Case Drift Margin:  *')
+            if rec.get('limiting_response'):
+                lines.append(f"Setting Limiting Spec:    {rec['limiting_response']}")
+        else:
+            lines.append(f"Observed (Y):         {rec['y']:.6g}" if rec.get('y') is not None else 'Observed (Y):         *')
+            lines.append(f"Fitted Value (Fit):   {rec['fit']:.6g}" if rec.get('fit') is not None else 'Fitted Value (Fit):   *')
+            lines.append(f"Residual (Y - Fit):   {rec['residual']:.6g}" if rec.get('residual') is not None else 'Residual (Y - Fit):   *')
         if rec.get('std_residual') is not None:
             lines.append(f"Standardized Resid:   {rec['std_residual']:.6g}")
         if rec.get('leverage') is not None:

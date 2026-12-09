@@ -10278,6 +10278,10 @@ class ModernWindow(QMainWindow):
             if result_dict.get('workflow_replay'):
                 menu.addAction(tool_icon("rerun"), 'Replay Gage R&R on Current Worksheet…', lambda: self.replay_gage_rr_batch(target_entry))
             has_primary = True
+        elif target_entry.get('recipe', {}).get('action') == 'operating_window_3d':
+            menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
+            menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.operating_window_sensitivity_dialog(target_entry))
+            has_primary = True
         elif target_entry.get('recipe', {}).get('action') in (
             'multiple_regression',
             'analyze_factorial',
