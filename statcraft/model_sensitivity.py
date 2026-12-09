@@ -495,8 +495,187 @@ def run_factorial_sensitivity(
     return entry
 
 
+def detect_oneway_unusual_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Identify unusual response observations (|Std Resid| > 2) in a stacked One-Way ANOVA result."""
+    raw_pairs = result.get('raw_pairs') or []
+    fits = result.get('fits') or []
+    residuals = result.get('residuals') or []
+    s_pooled = result.get('s_pooled')
+    if not raw_pairs or s_pooled is None or not math.isfinite(float(s_pooled)) or float(s_pooled) <= 0:
+        return []
+    sp = float(s_pooled)
+    flagged: list[dict[str, Any]] = []
+    for (y_v, lvl, r0), fit_v, res_v in zip(raw_pairs, fits, residuals):
+        sres = float(res_v) / sp
+        if abs(sres) > 2.0:
+            flagged.append({
+                'row': int(r0) + 1,
+                'group': str(lvl),
+                'y': float(y_v),
+                'fit': float(fit_v),
+                'residual': float(res_v),
+                'std_resid': sres,
+                'flags': 'R',
+            })
+    return flagged
+
+
+def _oneway_f_and_p(res: dict[str, Any]) -> tuple[float | None, float | None]:
+    opts = res.get('options') or {}
+    if not opts.get('assume_equal_variances', True) and isinstance(res.get('welch_anova'), dict):
+        w = res['welch_anova']
+        return float(w['f']), float(w['p_value'])
+    at = res.get('anova_table') or {}
+    f_v = at.get('f_value')
+    p_v = at.get('p_value')
+    return (float(f_v) if f_v is not None else None), (float(p_v) if p_v is not None else None)
+
+
+def _build_oneway_conclusions(base_res: dict[str, Any], scen_res: dict[str, Any]) -> list[dict[str, str]]:
+    alpha = 1.0 - float((base_res.get('options') or {}).get('confidence', 0.95) or 0.95)
+    n0 = sum(int(m.get('n', 0)) for m in (base_res.get('means') or []))
+    n1 = sum(int(m.get('n', 0)) for m in (scen_res.get('means') or []))
+
+    ms0 = base_res.get('model_summary') or {}
+    ms1 = scen_res.get('model_summary') or {}
+    s0 = float(ms0.get('s', 0.0) or 0.0)
+    s1 = float(ms1.get('s', 0.0) or 0.0)
+    r2_0 = float(ms0.get('r_sq', 0.0) or 0.0)
+    r2_1 = float(ms1.get('r_sq', 0.0) or 0.0)
+
+    f0, p0 = _oneway_f_and_p(base_res)
+    f1, p1 = _oneway_f_and_p(scen_res)
+    sig0 = (p0 is not None and p0 < alpha)
+    sig1 = (p1 is not None and p1 < alpha)
+
+    return [
+        {
+            'criterion': 'Observations (N)',
+            'baseline': str(n0),
+            'scenario': str(n1),
+            'status': 'Held' if n0 == n1 else 'Changed',
+        },
+        {
+            'criterion': 'Pooled StDev (S)',
+            'baseline': f'{s0:.4g}',
+            'scenario': f'{s1:.4g}',
+            'status': 'Held' if math.isclose(s0, s1, rel_tol=0.10, abs_tol=1e-6) else 'Changed',
+        },
+        {
+            'criterion': 'R-sq (%)',
+            'baseline': f'{r2_0:.2f}%',
+            'scenario': f'{r2_1:.2f}%',
+            'status': 'Held' if abs(r2_0 - r2_1) < 2.0 else 'Changed',
+        },
+        {
+            'criterion': 'F-Value',
+            'baseline': f'{f0:.4g}' if f0 is not None and math.isfinite(f0) else '*',
+            'scenario': f'{f1:.4g}' if f1 is not None and math.isfinite(f1) else '*',
+            'status': 'Held' if (f0 is not None and f1 is not None and math.isfinite(f0) and math.isfinite(f1) and math.isclose(f0, f1, rel_tol=0.10, abs_tol=1e-6)) else 'Changed',
+        },
+        {
+            'criterion': f'Factor Significance (alpha={alpha:g})',
+            'baseline': f"{'Significant' if sig0 else 'Not sig.'} (p={p0:.4g})" if p0 is not None else '*',
+            'scenario': f"{'Significant' if sig1 else 'Not sig.'} (p={p1:.4g})" if p1 is not None else '*',
+            'status': 'Held' if sig0 == sig1 else 'Changed',
+        },
+    ]
+
+
+def run_oneway_sensitivity(
+    presenter,
+    baseline_entry: dict[str, Any],
+    mode: str,
+    exclude_rows_spec: Any = None,
+    drop_level: str | None = None,
+) -> dict[str, Any]:
+    """Run a sensitivity branch on a saved One-Way ANOVA result."""
+    if not isinstance(baseline_entry, dict) or baseline_entry.get('recipe', {}).get('action') != 'oneway_anova':
+        raise ValueError('Select a saved One-Way ANOVA result as the sensitivity baseline.')
+    baseline = baseline_entry
+    if presenter.result_stale(baseline) is not False:
+        raise ValueError('Rerun the baseline One-Way ANOVA on its source worksheet before branching.')
+
+    source = presenter.result_worksheet(baseline)
+    params = copy.deepcopy(baseline['recipe']['parameters'])
+    orig_res = baseline['result']
+    opts = copy.deepcopy(params.get('options') or orig_res.get('options') or {})
+    stacked = bool(params.get('stacked', True))
+
+    if mode == 'variance_assumption':
+        new_eq = not bool(opts.get('assume_equal_variances', True))
+        opts['assume_equal_variances'] = new_eq
+        if stacked:
+            entry = _with_source_worksheet(
+                presenter, source,
+                lambda: presenter.oneway_anova(params['response_index'], params['factor_index'], options=opts),
+            )
+        else:
+            entry = _with_source_worksheet(
+                presenter, source,
+                lambda: presenter.oneway_anova_unstacked(params['response_indices'], options=opts),
+            )
+        desc = 'Variance assumption: ' + ('Equal variances assumed' if new_eq else 'Welch (unequal variances)')
+        entry['title'] = f"Sensitivity (Variance Assumption): {orig_res.get('response_name', 'One-Way ANOVA')}"
+    elif mode == 'exclude_rows':
+        if not stacked:
+            raise ValueError('Row-by-row exclusion applies to stacked One-Way ANOVA.')
+        rows = _parse_row_spec(exclude_rows_spec, source.row_count)
+        if not rows:
+            raise ValueError('Specify at least one 1-based worksheet row to exclude.')
+        merged = sorted({*(int(r) for r in (opts.get('exclude_rows') or [])), *rows})
+        opts['exclude_rows'] = merged
+        entry = _with_source_worksheet(
+            presenter, source,
+            lambda: presenter.oneway_anova(params['response_index'], params['factor_index'], options=opts),
+        )
+        desc = f"Exclude rows ({', '.join(str(r) for r in merged)})"
+        entry['title'] = f"Sensitivity (Exclude Rows): {orig_res.get('response_name', 'One-Way ANOVA')}"
+    elif mode == 'drop_level':
+        levels = [str(m['level']) for m in (orig_res.get('means') or [])]
+        if len(levels) < 3:
+            raise ValueError('Dropping a factor level requires at least 3 factor levels in the baseline.')
+        if not drop_level or str(drop_level).strip() not in levels:
+            raise ValueError('Choose a valid factor level from the baseline study to drop.')
+        lvl_s = str(drop_level).strip()
+        if stacked:
+            excl_lvls = [*(str(x) for x in (opts.get('exclude_levels') or [])), lvl_s]
+            opts['exclude_levels'] = list(dict.fromkeys(excl_lvls))
+            entry = _with_source_worksheet(
+                presenter, source,
+                lambda: presenter.oneway_anova(params['response_index'], params['factor_index'], options=opts),
+            )
+        else:
+            r_indices = list(params.get('response_indices') or [])
+            drop_idx = next(
+                (i for i in r_indices if (source.columns[i].name or f'C{i + 1}') == lvl_s),
+                None,
+            )
+            if drop_idx is None:
+                raise ValueError(f'Level column {lvl_s!r} was not found.')
+            kept = [i for i in r_indices if i != drop_idx]
+            entry = _with_source_worksheet(
+                presenter, source,
+                lambda: presenter.oneway_anova_unstacked(kept, options=opts),
+            )
+        desc = f'Drop level: {lvl_s}'
+        entry['title'] = f"Sensitivity (Drop {lvl_s}): {orig_res.get('response_name', 'One-Way ANOVA')}"
+    else:
+        raise ValueError("One-Way ANOVA sensitivity mode must be 'variance_assumption', 'exclude_rows', or 'drop_level'.")
+
+    entry['result']['sensitivity'] = {
+        'kind': 'oneway_sensitivity',
+        'mode': mode,
+        'baseline_title': baseline['title'],
+        'baseline_id': baseline.get('entry_id'),
+        'scenario_description': desc,
+        'conclusions': _build_oneway_conclusions(orig_res, entry['result']),
+    }
+    return entry
+
+
 class ModelSensitivityDialog(QDialog):
-    """Configure row-exclusion or model-structure sensitivity for OLS Regression or Factorial DOE."""
+    """Configure sensitivity branching for OLS Regression, Factorial DOE, or One-Way ANOVA."""
 
     def __init__(self, window, baseline_entry: dict[str, Any]):
         super().__init__(window)
@@ -505,15 +684,21 @@ class ModelSensitivityDialog(QDialog):
         self.entry = None
         self._action = baseline_entry.get('recipe', {}).get('action', '')
         self._is_factorial = self._action in ('analyze_factorial', 'analyze_factorial_terms')
+        self._is_oneway = self._action == 'oneway_anova'
         self.setWindowTitle('Model Sensitivity Analysis')
         self.setStyleSheet(dialog_stylesheet(is_dark_active(window)))
 
         source = window.presenter.result_worksheet(baseline_entry)
         res = baseline_entry['result']
         params = baseline_entry['recipe']['parameters']
-        n_obs = int(res.get('count', len(res.get('row_indices', []))))
-        s_val = float(res.get('residual_stdev', res.get('residual_standard_error', 0.0)) or 0.0)
-        _, r2a = _r_sq_values(res)
+        if self._is_oneway:
+            n_obs = sum(int(m.get('n', 0)) for m in (res.get('means') or []))
+            s_val = float((res.get('model_summary') or {}).get('s', 0.0) or 0.0)
+            r2a = float((res.get('model_summary') or {}).get('r_sq_adj', 0.0) or 0.0)
+        else:
+            n_obs = int(res.get('count', len(res.get('row_indices', []))))
+            s_val = float(res.get('residual_stdev', res.get('residual_standard_error', 0.0)) or 0.0)
+            _, r2a = _r_sq_values(res)
 
         layout = QVBoxLayout(self)
         summary = QLabel(
@@ -524,29 +709,130 @@ class ModelSensitivityDialog(QDialog):
 
         form = QFormLayout()
         self.mode_combo = QComboBox(self)
-        self.mode_combo.addItem('Exclude Influential / Flagged Rows', 'exclude_rows')
-        self.mode_combo.addItem('Model Structure / Term Reduction', 'model_structure')
+        self.stack = QStackedWidget(self)
+        self._page_map: dict[str, int] = {}
+
+        if self._is_oneway:
+            stacked = bool(params.get('stacked', True))
+            cur_eq = bool((res.get('options') or {}).get('assume_equal_variances', True))
+            var_page = QWidget(self.stack)
+            var_lay = QVBoxLayout(var_page)
+            var_lbl = QLabel(
+                f"Current variance assumption: {'Equal variances' if cur_eq else 'Welch (unequal variances)'}.\n"
+                f"Scenario will rerun using: {'Welch (unequal variances)' if cur_eq else 'Equal variances'}."
+            )
+            var_lbl.setWordWrap(True)
+            var_lay.addWidget(var_lbl)
+            self._page_map['variance_assumption'] = self.stack.addWidget(var_page)
+            self.mode_combo.addItem('Variance Assumption (Equal vs Welch)', 'variance_assumption')
+
+            if stacked:
+                self._unusual_rows = detect_oneway_unusual_rows(res)
+                excl_page = self._build_exclude_rows_page()
+                self._page_map['exclude_rows'] = self.stack.addWidget(excl_page)
+                self.mode_combo.addItem('Exclude Influential / Flagged Rows', 'exclude_rows')
+            else:
+                self._unusual_rows = []
+                self.unusual_list = None
+                self.rows_edit = None
+
+            levels = [str(m['level']) for m in (res.get('means') or [])]
+            if len(levels) >= 3:
+                lvl_page = QWidget(self.stack)
+                lvl_form = QFormLayout(lvl_page)
+                self.level_combo = QComboBox(lvl_page)
+                for lv in levels:
+                    self.level_combo.addItem(lv, lv)
+                lvl_form.addRow('Drop Factor Level:', self.level_combo)
+                self._page_map['drop_level'] = self.stack.addWidget(lvl_page)
+                self.mode_combo.addItem('Drop Factor Level', 'drop_level')
+            else:
+                self.level_combo = None
+            self.terms_list = None
+            self.chk_toggle_blocks = None
+        else:
+            self.mode_combo.addItem('Exclude Influential / Flagged Rows', 'exclude_rows')
+            self.mode_combo.addItem('Model Structure / Term Reduction', 'model_structure')
+            self._unusual_rows = detect_unusual_rows(res)
+            excl_page = self._build_exclude_rows_page()
+            self._page_map['exclude_rows'] = self.stack.addWidget(excl_page)
+
+            # Page 1: Model structure / term reduction
+            struct_page = QWidget(self.stack)
+            struct_lay = QVBoxLayout(struct_page)
+            struct_lay.setContentsMargins(0, 0, 0, 0)
+            struct_lbl = QLabel('Select higher-order terms or predictors to drop in the scenario:')
+            struct_lbl.setWordWrap(True)
+            struct_lay.addWidget(struct_lbl)
+
+            self.terms_list = QListWidget(struct_page)
+            self.terms_list.setMaximumHeight(165)
+            if self._is_factorial:
+                self._term_items = _factorial_term_items(res, params)
+            else:
+                self._term_items = _regression_predictor_terms(source, params, res)
+            for item_info in self._term_items:
+                li = QListWidgetItem(item_info['label'])
+                li.setData(Qt.ItemDataRole.UserRole, item_info)
+                li.setFlags(li.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                li.setCheckState(Qt.CheckState.Unchecked)
+                self.terms_list.addItem(li)
+            if not self._term_items:
+                empty_ti = QListWidgetItem('(No removable terms or predictors available)')
+                empty_ti.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.terms_list.addItem(empty_ti)
+            struct_lay.addWidget(self.terms_list)
+
+            self.chk_toggle_blocks = QCheckBox(struct_page)
+            if self._is_factorial and int(res.get('blocks', 1) or 1) > 1:
+                cur_blk = bool(res.get('include_blocks', False))
+                self.chk_toggle_blocks.setText(
+                    f"Toggle Blocks term (currently {'Included' if cur_blk else 'Excluded'})"
+                )
+                self.chk_toggle_blocks.setVisible(True)
+            else:
+                self.chk_toggle_blocks.setVisible(False)
+            struct_lay.addWidget(self.chk_toggle_blocks)
+            self._page_map['model_structure'] = self.stack.addWidget(struct_page)
+            self.level_combo = None
+
         form.addRow('Sensitivity Branch:', self.mode_combo)
         layout.addLayout(form)
+        layout.addWidget(self.stack)
+        self.mode_combo.currentIndexChanged.connect(
+            lambda: self.stack.setCurrentIndex(self._page_map[self.mode_combo.currentData()])
+        )
 
-        self.stack = QStackedWidget(self)
+        self.error = AutoErrorLabel(self)
+        layout.addWidget(self.error)
 
-        # Page 0: Row exclusion + auto-detected unusual rows
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.validate)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        clamp_dialog_to_screen(self, 580, 480, min_w=480, min_h=360)
+
+    def _build_exclude_rows_page(self) -> QWidget:
         excl_page = QWidget(self.stack)
         excl_lay = QVBoxLayout(excl_page)
         excl_lay.setContentsMargins(0, 0, 0, 0)
-        self._unusual_rows = detect_unusual_rows(res)
         lbl_unusual = QLabel('Detected Unusual Observations (R = large residual, X = high leverage):')
         lbl_unusual.setWordWrap(True)
         excl_lay.addWidget(lbl_unusual)
         self.unusual_list = QListWidget(excl_page)
         self.unusual_list.setMaximumHeight(150)
         for item_info in self._unusual_rows:
-            txt = (
-                f"Row {item_info['row']}  [{item_info['flags']}]  "
-                f"Y={item_info['y']:.4g}, Fit={item_info['fit']:.4g}, "
-                f"SRES={item_info['std_resid']:.2f}, Hi={item_info['leverage']:.3f}"
-            )
+            if 'leverage' in item_info:
+                txt = (
+                    f"Row {item_info['row']}  [{item_info['flags']}]  "
+                    f"Y={item_info['y']:.4g}, Fit={item_info['fit']:.4g}, "
+                    f"SRES={item_info['std_resid']:.2f}, Hi={item_info['leverage']:.3f}"
+                )
+            else:
+                txt = (
+                    f"Row {item_info['row']} ({item_info.get('group', '')})  [{item_info['flags']}]  "
+                    f"Y={item_info['y']:.4g}, Fit={item_info['fit']:.4g}, SRES={item_info['std_resid']:.2f}"
+                )
             li = QListWidgetItem(txt)
             li.setData(Qt.ItemDataRole.UserRole, item_info['row'])
             li.setFlags(li.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -563,74 +849,37 @@ class ModelSensitivityDialog(QDialog):
         self.rows_edit.setPlaceholderText('e.g. 2, 7 or 10:12 (1-based worksheet rows)')
         row_form.addRow('Additional Rows (1-based):', self.rows_edit)
         excl_lay.addLayout(row_form)
-        self.stack.addWidget(excl_page)
-
-        # Page 1: Model structure / term reduction
-        struct_page = QWidget(self.stack)
-        struct_lay = QVBoxLayout(struct_page)
-        struct_lay.setContentsMargins(0, 0, 0, 0)
-        struct_lbl = QLabel('Select higher-order terms or predictors to drop in the scenario:')
-        struct_lbl.setWordWrap(True)
-        struct_lay.addWidget(struct_lbl)
-
-        self.terms_list = QListWidget(struct_page)
-        self.terms_list.setMaximumHeight(165)
-        if self._is_factorial:
-            self._term_items = _factorial_term_items(res, params)
-        else:
-            self._term_items = _regression_predictor_terms(source, params, res)
-        for item_info in self._term_items:
-            li = QListWidgetItem(item_info['label'])
-            li.setData(Qt.ItemDataRole.UserRole, item_info)
-            li.setFlags(li.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            li.setCheckState(Qt.CheckState.Unchecked)
-            self.terms_list.addItem(li)
-        if not self._term_items:
-            empty_ti = QListWidgetItem('(No removable terms or predictors available)')
-            empty_ti.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.terms_list.addItem(empty_ti)
-        struct_lay.addWidget(self.terms_list)
-
-        self.chk_toggle_blocks = QCheckBox(struct_page)
-        if self._is_factorial and int(res.get('blocks', 1) or 1) > 1:
-            cur_blk = bool(res.get('include_blocks', False))
-            self.chk_toggle_blocks.setText(
-                f"Toggle Blocks term (currently {'Included' if cur_blk else 'Excluded'})"
-            )
-            self.chk_toggle_blocks.setVisible(True)
-        else:
-            self.chk_toggle_blocks.setVisible(False)
-        struct_lay.addWidget(self.chk_toggle_blocks)
-        self.stack.addWidget(struct_page)
-
-        layout.addWidget(self.stack)
-        self.mode_combo.currentIndexChanged.connect(self.stack.setCurrentIndex)
-
-        self.error = AutoErrorLabel(self)
-        layout.addWidget(self.error)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.validate)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        clamp_dialog_to_screen(self, 580, 480, min_w=480, min_h=360)
+        return excl_page
 
     def _selected_rows(self) -> list[int]:
         rows: set[int] = set()
-        for i in range(self.unusual_list.count()):
-            it = self.unusual_list.item(i)
-            r = it.data(Qt.ItemDataRole.UserRole)
-            if isinstance(r, int) and it.checkState() == Qt.CheckState.Checked:
-                rows.add(r)
-        txt = self.rows_edit.text().strip()
-        if txt:
-            rows.update(_parse_row_spec(txt, self.window.presenter.result_worksheet(self.baseline).row_count))
+        if self.unusual_list is not None:
+            for i in range(self.unusual_list.count()):
+                it = self.unusual_list.item(i)
+                r = it.data(Qt.ItemDataRole.UserRole)
+                if isinstance(r, int) and it.checkState() == Qt.CheckState.Checked:
+                    rows.add(r)
+        if self.rows_edit is not None:
+            txt = self.rows_edit.text().strip()
+            if txt:
+                rows.update(_parse_row_spec(txt, self.window.presenter.result_worksheet(self.baseline).row_count))
         return sorted(rows)
 
     def validate(self):
         try:
             mode = self.mode_combo.currentData()
-            if mode == 'exclude_rows':
+            if self._is_oneway:
+                if mode == 'variance_assumption':
+                    entry = self.window.presenter.oneway_sensitivity(self.baseline, 'variance_assumption')
+                elif mode == 'exclude_rows':
+                    entry = self.window.presenter.oneway_sensitivity(
+                        self.baseline, 'exclude_rows', exclude_rows_spec=self._selected_rows(),
+                    )
+                else:
+                    entry = self.window.presenter.oneway_sensitivity(
+                        self.baseline, 'drop_level', drop_level=self.level_combo.currentData(),
+                    )
+            elif mode == 'exclude_rows':
                 rows = self._selected_rows()
                 if self._is_factorial:
                     entry = self.window.presenter.factorial_sensitivity(

@@ -1596,6 +1596,9 @@ def _extract_oneway_data(sheet, entry):
     params = entry.get('recipe', {}).get('parameters', {})
     result = entry.get('result', {})
     src = result.get('source_info') or {}
+    opts = result.get('options') or params.get('options') or {}
+    excl_rows = {int(r) for r in (opts.get('exclude_rows') or [])}
+    excl_levels = {str(lv).strip() for lv in (opts.get('exclude_levels') or [])}
     stacked = bool(src.get('stacked', params.get('stacked', True)))
     if stacked:
         r_idx = src.get('response_index', params.get('response_index'))
@@ -1608,10 +1611,14 @@ def _extract_oneway_data(sheet, entry):
         level_order = []
         seen = set()
         for row_idx in range(sheet.row_count):
+            if (row_idx + 1) in excl_rows:
+                continue
             y_val = normalize_numeric(resp_col.values[row_idx] if row_idx < len(resp_col.values) else None)
             x_val = factor_col.values[row_idx] if row_idx < len(factor_col.values) else None
             if y_val is not None and x_val is not None and str(x_val).strip() != '':
                 grp = str(x_val).strip()
+                if grp in excl_levels:
+                    continue
                 if grp not in seen:
                     seen.add(grp)
                     level_order.append(grp)

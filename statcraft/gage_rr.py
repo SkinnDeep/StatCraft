@@ -13,7 +13,17 @@ from .value_order import ordered_values
 
 
 DEFAULTS = dict(study_multiplier=6.0, tolerance=None, process_stdev=None,
-                interaction_alpha=0.05, remove_interaction=True)
+                interaction_alpha=0.05, remove_interaction=True,
+                exclude_operators=None, exclude_parts=None)
+
+
+def _normalize_exclude_list(raw, label):
+    if raw is None or raw == []:
+        return None
+    if isinstance(raw, (str, bool)) or not isinstance(raw, (list, tuple, set)):
+        raise ValueError(f'{label} must be a list of values.')
+    items = [str(v).strip() for v in raw if v is not None and str(v).strip() != '']
+    return sorted(set(items)) or None
 
 
 def settings(options=None):
@@ -37,6 +47,8 @@ def settings(options=None):
         raise ValueError('Interaction alpha must be between zero and one.')
     if type(result['remove_interaction']) is not bool:
         raise ValueError('Remove interaction must be true or false.')
+    result['exclude_operators'] = _normalize_exclude_list(result.get('exclude_operators'), 'Exclude operators')
+    result['exclude_parts'] = _normalize_exclude_list(result.get('exclude_parts'), 'Exclude parts')
     return result
 
 
@@ -76,8 +88,12 @@ def analyze(worksheet, measurement_index, part_index, operator_index, options=No
     length = max(len(c.values) for c in (measurement, part, operator))
     if length > 200000:
         raise ValueError('Crossed Gage R&R supports at most 200,000 input rows.')
+    excl_ops = set(o.get('exclude_operators') or ())
+    excl_parts = set(o.get('exclude_parts') or ())
     rows = [r for r in range(length)
-            if all(r < len(c.values) and c.values[r] is not None for c in (measurement, part, operator))]
+            if all(r < len(c.values) and c.values[r] is not None for c in (measurement, part, operator))
+            and str(operator.values[r]).strip() not in excl_ops
+            and str(part.values[r]).strip() not in excl_parts]
     parts = ordered_values(part, [part.values[r] for r in rows])
     operators = ordered_values(operator, [operator.values[r] for r in rows])
     p, q = len(parts), len(operators)
@@ -161,7 +177,7 @@ def analyze(worksheet, measurement_index, part_index, operator_index, options=No
     plot_cells = [dict(part=a, operator=b, mean=anchor + float(cell_mean[i, j]),
                        range=max(cells[a, b]) - min(cells[a, b]), values=cells[a, b])
                   for i, a in enumerate(parts) for j, b in enumerate(operators)]
-    return dict(analysis='gage_rr', method='Balanced crossed random-effects ANOVA',
+    out = dict(analysis='gage_rr', method='Balanced crossed random-effects ANOVA',
         measurement=measurement.name, part=part.name, operator=operator.name,
         labels=dict(measurement=measurement.name, part=part.name, operator=operator.name),
         settings=o, options=o, n=len(rows), missing=length - len(rows), row_indices=rows,
@@ -172,3 +188,8 @@ def analyze(worksheet, measurement_index, part_index, operator_index, options=No
         plot_data=dict(rows=[dict(part=part.values[r], operator=operator.values[r], value=float(measurement.values[r]), row=r) for r in rows],
             cells=plot_cells, part_means=[dict(part=a, mean=anchor + float(part_mean[i])) for i, a in enumerate(parts)],
             operator_means=[dict(operator=b, mean=anchor + float(operator_mean[j])) for j, b in enumerate(operators)]))
+    if o.get('exclude_operators'):
+        out['excluded_operators'] = list(o['exclude_operators'])
+    if o.get('exclude_parts'):
+        out['excluded_parts'] = list(o['exclude_parts'])
+    return out

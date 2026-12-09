@@ -89,6 +89,13 @@ def oneway_settings(options: dict | None = None) -> dict[str, Any]:
         'fits': bool(storage_in.get('fits', False)),
         'residuals': bool(storage_in.get('residuals', False)),
     }
+    if opts.get('exclude_rows'):
+        res['exclude_rows'] = sorted({
+            int(r) for r in opts['exclude_rows']
+            if not isinstance(r, bool) and int(r) >= 1
+        })
+    if opts.get('exclude_levels'):
+        res['exclude_levels'] = [str(lv).strip() for lv in opts['exclude_levels'] if str(lv).strip()]
     return res
 
 
@@ -201,12 +208,19 @@ def fit(
     resp_name = resp_col.name or f'C{response_index + 1}'
     factor_name = factor_col.name or f'C{factor_index + 1}'
 
+    excl_rows = set(opts.get('exclude_rows') or ())
+    excl_levels = set(opts.get('exclude_levels') or ())
     raw_pairs: list[tuple[float, Any, int]] = []
     for row_idx in range(worksheet.row_count):
+        if (row_idx + 1) in excl_rows:
+            continue
         y_val = normalize_numeric(resp_col.values[row_idx] if row_idx < len(resp_col.values) else None)
         x_val = factor_col.values[row_idx] if row_idx < len(factor_col.values) else None
         if y_val is not None and x_val is not None and str(x_val).strip() != '':
-            raw_pairs.append((y_val, str(x_val).strip(), row_idx))
+            lvl_s = str(x_val).strip()
+            if lvl_s in excl_levels:
+                continue
+            raw_pairs.append((y_val, lvl_s, row_idx))
 
     if not raw_pairs:
         raise ValueError('One-Way ANOVA requires nonmissing response values with factor levels.')
@@ -259,8 +273,11 @@ def fit_unstacked(
     level_rows: dict[str, list[int]] = {}
     raw_pairs: list[tuple[float, Any, int]] = []
 
+    excl_levels = set(opts.get('exclude_levels') or ())
     for idx, col in zip(response_indices, resp_cols):
         name = col.name or f'C{idx + 1}'
+        if name in excl_levels:
+            continue
         level_order.append(name)
         level_data[name] = []
         level_rows[name] = []

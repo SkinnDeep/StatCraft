@@ -1353,6 +1353,32 @@ class Presenter:
         from .model_replay import replay
         return replay(self, baseline_entry, mapping=mapping)
 
+    def oneway_sensitivity(self, baseline, mode, **kwargs):
+        """Branch a saved One-Way ANOVA result by variance assumption, row exclusion, or dropped level."""
+        from .model_sensitivity import run_oneway_sensitivity
+        return run_oneway_sensitivity(self, baseline, mode, **kwargs)
+
+    def gage_rr_sensitivity(self, baseline, mode, **kwargs):
+        """Branch a saved Crossed Gage R&R study by operator/part exclusion or study options."""
+        from .gage_rr_workflows import run_gage_rr_sensitivity
+        return run_gage_rr_sensitivity(self, baseline, mode, **kwargs)
+
+    def approve_gage_rr_replay(self, entry, max_pct_grr=30.0, min_ndc=5, max_pct_tolerance=None):
+        """Approve a Crossed Gage R&R study as a batch recalibration replay baseline."""
+        from .gage_rr_workflows import approve
+        return approve(self, entry, max_pct_grr=max_pct_grr, min_ndc=min_ndc, max_pct_tolerance=max_pct_tolerance)
+
+    def replay_gage_rr_batch(self, baseline_entry, measurement_index=None, part_index=None, operator_index=None):
+        """Replay an approved Crossed Gage R&R baseline onto the active worksheet."""
+        from .gage_rr_workflows import replay
+        return replay(
+            self,
+            baseline_entry,
+            measurement_index=measurement_index,
+            part_index=part_index,
+            operator_index=operator_index,
+        )
+
     @staticmethod
     def _normalize_exclude_rows(exclude_rows, max_rows: int) -> list[int]:
         if not exclude_rows:
@@ -1483,8 +1509,10 @@ class Presenter:
 
     def gage_rr(self,measurement_index,part_index,operator_index,options=None):
         from .gage_rr import analyze
+        from .gage_rr_workflows import build_gage_rr_trace
         result=analyze(self.worksheet,measurement_index,part_index,operator_index,options)
         parameters=dict(measurement_index=measurement_index,part_index=part_index,operator_index=operator_index,options=result['options'])
+        result['gage_rr_trace'] = build_gage_rr_trace(self.worksheet, parameters, result)
         return self._record('Gage R&R Study (Crossed): '+self.worksheet.columns[measurement_index].name,result,recipe={'action':'gage_rr','parameters':parameters})
 
     def subgroup_control_chart(self, chart_type='xbar_r', stacked=True, response_index=None, factor_index=None, indices=None, subgroup_size=None, options=None, **kwargs):
@@ -9300,7 +9328,11 @@ def format_entry(entry):
         return title+text_report(result)
     if isinstance(result,dict) and result.get('analysis')=='gage_rr':
         from .gage_rr_report import text_report
-        return title+text_report(result)
+        from .gage_rr_workflows import comparison_text as gage_comparison_text
+        from .quality_sensitivity import comparison_text as sensitivity_comparison_text
+        parts = [p for p in (gage_comparison_text(result), sensitivity_comparison_text(result)) if p]
+        prefix = ('\n\n'.join(parts) + '\n\n') if parts else ''
+        return title + prefix + text_report(result)
     if isinstance(result, dict) and result.get('analysis') == 'subgroup_control':
         from .subgroup_control_report import text_report
         from .subgroup_workflows import comparison_text as subgroup_comparison_text
@@ -9311,8 +9343,9 @@ def format_entry(entry):
     if isinstance(result, dict) and result.get('analysis') == 'oneway_anova':
         from .oneway_report import text_report
         from .model_replay import comparison_text as replay_comparison_text
-        rep_txt = replay_comparison_text(result)
-        prefix = (rep_txt + '\n\n') if rep_txt else ''
+        from .quality_sensitivity import comparison_text as sensitivity_comparison_text
+        parts = [p for p in (replay_comparison_text(result), sensitivity_comparison_text(result)) if p]
+        prefix = ('\n\n'.join(parts) + '\n\n') if parts else ''
         return title + prefix + text_report(result)
     if isinstance(result, dict) and result.get('analysis') == 'twoway_anova':
         from .twoway_anova_report import format_twoway_anova_report

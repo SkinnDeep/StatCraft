@@ -8635,6 +8635,8 @@ class ModernWindow(QMainWindow):
             wc_kind = result['workflow_comparison'].get('kind')
             if wc_kind == 'model_replay':
                 from .model_replay import comparison_text
+            elif wc_kind == 'gage_rr_replay':
+                from .gage_rr_workflows import comparison_text
             elif result.get('analysis') == 'subgroup_control':
                 from .subgroup_workflows import comparison_text
             elif result.get('analysis') == 'attribute_control':
@@ -10023,6 +10025,39 @@ class ModernWindow(QMainWindow):
             self.refresh()
             self.show_result(dialog.saved_entry, target_tab='Report')
 
+    def trace_gage_rr_result(self, entry):
+        from .gage_rr_workflows import GageRRTraceDialog
+        self._commit_editor()
+        GageRRTraceDialog(self, entry, self.presenter.result_stale(entry)).exec()
+
+    def gage_rr_sensitivity_dialog(self, entry):
+        from .gage_rr_workflows import GageRRSensitivityDialog
+        self._commit_editor()
+        if self.presenter.result_stale(entry) is not False:
+            QMessageBox.information(self, 'Gage R&R Sensitivity Analysis', 'Rerun the baseline Gage R&R study on its source worksheet first.')
+            return
+        GageRRSensitivityDialog(self, entry).exec()
+
+    def approve_gage_rr_replay(self, entry):
+        from .gage_rr_workflows import ApproveGageRRReplayDialog, approve
+        self._commit_editor()
+        dialog = ApproveGageRRReplayDialog(self, entry)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            try:
+                approve(self.presenter, entry, **dialog.thresholds())
+            except ValueError as exc:
+                QMessageBox.warning(self, 'Approve Gage R&R Replay Baseline', str(exc))
+                return
+            self.refresh()
+
+    def replay_gage_rr_batch(self, entry):
+        from .gage_rr_workflows import GageRRReplayDialog
+        self._commit_editor()
+        dialog = GageRRReplayDialog(self, entry)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.saved_entry is not None:
+            self.refresh()
+            self.show_result(dialog.saved_entry, target_tab='Report')
+
     def investigate_imr_signal(self, entry, investigation=None):
         from .imr_investigation import IMRInvestigationDialog
         self._commit_editor()
@@ -10236,6 +10271,13 @@ class ModernWindow(QMainWindow):
         elif analysis_kind == 'attribute_investigation':
             menu.addAction(tool_icon("report"), 'Edit Investigation…', lambda: self.investigate_attribute_signal(None, target_entry))
             has_primary = True
+        elif analysis_kind == 'gage_rr':
+            menu.addAction(tool_icon("find"), 'Trace Gage R&R Result…', lambda: self.trace_gage_rr_result(target_entry))
+            menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.gage_rr_sensitivity_dialog(target_entry))
+            menu.addAction(tool_icon("workflow"), 'Approve as Gage R&R Replay Baseline…', lambda: self.approve_gage_rr_replay(target_entry))
+            if result_dict.get('workflow_replay'):
+                menu.addAction(tool_icon("rerun"), 'Replay Gage R&R on Current Worksheet…', lambda: self.replay_gage_rr_batch(target_entry))
+            has_primary = True
         elif target_entry.get('recipe', {}).get('action') in ('multiple_regression', 'analyze_factorial', 'analyze_factorial_terms'):
             menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
             menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
@@ -10245,6 +10287,7 @@ class ModernWindow(QMainWindow):
             has_primary = True
         elif target_entry.get('recipe', {}).get('action') == 'oneway_anova':
             menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
+            menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
             menu.addAction(tool_icon("workflow"), 'Approve as Model Replay Baseline…', lambda: self.approve_model_replay(target_entry))
             if result_dict.get('workflow_replay'):
                 menu.addAction(tool_icon("rerun"), 'Replay Model on Current Worksheet…', lambda: self.replay_model_batch(target_entry))

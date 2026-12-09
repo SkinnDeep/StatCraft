@@ -1033,7 +1033,7 @@ def comparison_text(result: dict[str, Any]) -> str:
         f"Scenario: {sens['scenario_description']}",
         '',
     ]
-    if kind in ('regression_sensitivity', 'factorial_sensitivity'):
+    if kind in ('regression_sensitivity', 'factorial_sensitivity', 'oneway_sensitivity', 'gage_rr_sensitivity'):
         lines.append('Conclusions')
         for item in sens.get('conclusions', []):
             lines.append(
