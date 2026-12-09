@@ -1513,6 +1513,7 @@ class Presenter:
         if not stacked or (response_indices is not None and response_index is None):
             return self.oneway_anova_unstacked(response_indices=response_indices, options=options)
         from .oneway import fit
+        from .model_trace import build_model_trace
         result = fit(self.worksheet, response_index, factor_index, options)
         parameters = dict(
             stacked=True,
@@ -1522,12 +1523,14 @@ class Presenter:
             options=result['options'],
         )
         self._store_oneway_columns(result)
+        result['model_trace'] = build_model_trace(self.worksheet, 'oneway_anova', parameters, result)
         return self._record('One-Way ANOVA: ' + result['response_name'] + ' versus ' + result['factor_name'],
                             result,
                             recipe={'action': 'oneway_anova', 'parameters': parameters})
 
     def oneway_anova_unstacked(self, response_indices, options=None, **kwargs):
         from .oneway import fit_unstacked
+        from .model_trace import build_model_trace
         result = fit_unstacked(self.worksheet, list(response_indices), options)
         parameters = dict(
             stacked=False,
@@ -1537,6 +1540,7 @@ class Presenter:
             options=result['options'],
         )
         self._store_oneway_columns(result)
+        result['model_trace'] = build_model_trace(self.worksheet, 'oneway_anova', parameters, result)
         names = ', '.join(self.worksheet.columns[i].name or f'C{i+1}' for i in response_indices)
         return self._record('One-Way ANOVA: ' + names,
                             result,
@@ -1706,10 +1710,12 @@ class Presenter:
             if excluded:
                 result["excluded_rows"] = list(excluded)
             from .connect import create_connected_regression
+            from .model_trace import build_model_trace
             connected = create_connected_regression(self.worksheet, response_index, predictor_indices, result, confidence)
             recipe_params = {"response_index": response_index, "predictor_indices": predictor_indices, "confidence": confidence}
             if excluded:
                 recipe_params["exclude_rows"] = list(excluded)
+            result["model_trace"] = build_model_trace(self.worksheet, "multiple_regression", recipe_params, result)
             entry = self._record("Multiple Regression — " + response.name,
                                 {"response_name": response.name, "variables": [c.name for c in predictors], "analysis": "multiple_regression", **result},
                                 recipe={"action": "multiple_regression", "parameters": recipe_params})
@@ -1741,6 +1747,8 @@ class Presenter:
             recipe_params["model_terms"] = [list(t) for t in model_terms]
         if excluded:
             recipe_params["exclude_rows"] = list(excluded)
+        from .model_trace import build_model_trace
+        result["model_trace"] = build_model_trace(self.worksheet, "multiple_regression", recipe_params, result)
         return self._record(
             "Multiple Regression — " + response.name,
             {"response_name": response.name, "variables": all_names, "analysis": "multiple_regression", **result},
@@ -6465,6 +6473,8 @@ class Presenter:
         if excluded: parameters['exclude_rows'] = list(excluded)
         action='analyze_factorial'
         if selected_terms is not None:parameters['selected_terms']=selected_terms; action='analyze_factorial_terms'
+        from .model_trace import build_model_trace
+        result['model_trace'] = build_model_trace(self.worksheet, action, parameters, result)
         return self._record("Factorial Fit — "+fit_sheet.columns[response_index].name,result,recipe={'action':action,'parameters':parameters})
 
     def analyze_factorial_terms(self,**parameters):

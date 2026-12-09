@@ -9991,6 +9991,15 @@ class ModernWindow(QMainWindow):
         self._commit_editor()
         IMRTraceDialog(self, entry, self.presenter.result_stale(entry)).exec()
 
+    def trace_model_result(self, entry):
+        from .model_trace import ModelTraceDialog
+        self._commit_editor()
+        try:
+            source_ws = self.presenter.result_worksheet(entry)
+        except ValueError:
+            source_ws = self.presenter.worksheet
+        ModelTraceDialog(self, entry, self.presenter.result_stale(entry), worksheet=source_ws).exec()
+
     def investigate_imr_signal(self, entry, investigation=None):
         from .imr_investigation import IMRInvestigationDialog
         self._commit_editor()
@@ -10205,7 +10214,11 @@ class ModernWindow(QMainWindow):
             menu.addAction(tool_icon("report"), 'Edit Investigation…', lambda: self.investigate_attribute_signal(None, target_entry))
             has_primary = True
         elif target_entry.get('recipe', {}).get('action') in ('multiple_regression', 'analyze_factorial', 'analyze_factorial_terms'):
+            menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
             menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
+            has_primary = True
+        elif target_entry.get('recipe', {}).get('action') == 'oneway_anova':
+            menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
             has_primary = True
 
         if has_primary:
