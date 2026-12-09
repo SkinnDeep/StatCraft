@@ -1,2 +1,2 @@
 """StatCraft original statistical workspace."""
-__version__ = "122.1.0"
+__version__ = "123.0.0"
