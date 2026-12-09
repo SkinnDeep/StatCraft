@@ -15,6 +15,10 @@ SUPPORTED = {
     'attribute_control_chart',
     'normal_capability',
     'gage_rr',
+    'two_sample_t',
+    'oneway_anova',
+    'one_sample_t',
+    'paired_t',
 }
 
 
@@ -39,6 +43,28 @@ def supports(entry):
         return result.get('analysis_mode', 'normal') == 'normal'
     if action == 'gage_rr':
         return result.get('analysis') == 'gage_rr'
+    if action == 'two_sample_t':
+        fmt = result.get('data_format', params.get('settings', {}).get('data_format', 1))
+        return isinstance(result.get('sample1'), dict) and isinstance(result.get('sample2'), dict) and fmt != 2
+    if action == 'one_sample_t':
+        fmt = result.get('data_format', params.get('settings', {}).get('data_format', 0))
+        return bool(result.get('samples')) and fmt != 2
+    if action == 'paired_t':
+        fmt = result.get('data_format', params.get('settings', {}).get('data_format', 1))
+        return isinstance(result.get('differences'), dict) and fmt != 2
+    if action == 'oneway_anova':
+        if result.get('analysis') != 'oneway_anova':
+            return False
+        at = result.get('anova_table') or {}
+        f_val = at.get('f_value')
+        if f_val is None or not math.isfinite(float(f_val)):
+            return False
+        opts = result.get('options') or {}
+        if not opts.get('assume_equal_variances', True):
+            welch = result.get('welch_anova')
+            if not isinstance(welch, dict) or welch.get('f') is None or not math.isfinite(float(welch['f'])):
+                return False
+        return True
     return True
 
 
@@ -51,6 +77,10 @@ def tab_name(entry):
         'attribute_control_chart': 'Verify_Attribute.R',
         'normal_capability': 'Verify_Capability.R',
         'gage_rr': 'Verify_GageRR.R',
+        'two_sample_t': 'Verify_TwoSampleT.R',
+        'oneway_anova': 'Verify_OneWayANOVA.R',
+        'one_sample_t': 'Verify_OneSampleT.R',
+        'paired_t': 'Verify_PairedT.R',
     }.get(action, 'Verify_OLS.R')
 
 
@@ -1507,13 +1537,532 @@ par(old)
 """
 
 
+def _alt_to_r(alt):
+    return {
+        'less_than': 'less',
+        'greater_than': 'greater',
+        'not_equal': 'two.sided',
+    }.get(str(alt), 'two.sided')
+
+
+def _resolve_ws_col(sheet, spec):
+    if isinstance(spec, int):
+        if 0 <= spec < len(sheet.columns):
+            return sheet.columns[spec]
+        raise ValueError(f'Column index {spec} is out of range for verification.')
+    target = str(spec).strip().upper()
+    for idx, col in enumerate(sheet.columns):
+        if col.name.strip().upper() == target or f'C{idx + 1}' == target:
+            return col
+    raise ValueError(f'Column {spec!r} could not be resolved for verification.')
+
+
+def _extract_two_sample_t_data(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    st = params.get('settings', {})
+    result = entry.get('result', {})
+    fmt = int(result.get('data_format', st.get('data_format', 1)))
+    if fmt == 2:
+        raise ValueError('Verification requires raw sample data (not summarized statistics).')
+    if fmt == 0:
+        col_samples = _resolve_ws_col(sheet, st['samples_col'])
+        col_ids = _resolve_ws_col(sheet, st['sample_ids_col'])
+        groups = {}
+        order = []
+        for raw_v, raw_g in zip(col_samples.values, col_ids.values):
+            nv = normalize_numeric(raw_v)
+            if nv is not None and raw_g is not None and str(raw_g).strip() != '':
+                g = str(raw_g).strip()
+                if g not in groups:
+                    order.append(g)
+                    groups[g] = []
+                groups[g].append(nv)
+        if len(order) != 2:
+            raise ValueError(f'Stacked Two-Sample t requires exactly 2 groups; found {len(order)}.')
+        s1_name, s2_name = order[0], order[1]
+        if len(groups[s1_name]) < 2 or len(groups[s2_name]) < 2:
+            raise ValueError('Each group must contain at least 2 observations.')
+        return s1_name, groups[s1_name], s2_name, groups[s2_name]
+    col1 = _resolve_ws_col(sheet, st['sample1_col'])
+    col2 = _resolve_ws_col(sheet, st['sample2_col'])
+    vals1 = [nv for v in col1.values if (nv := normalize_numeric(v)) is not None]
+    vals2 = [nv for v in col2.values if (nv := normalize_numeric(v)) is not None]
+    if len(vals1) < 2 or len(vals2) < 2:
+        raise ValueError('Each sample column must contain at least 2 valid numeric observations.')
+    return col1.name, vals1, col2.name, vals2
+
+
+def _extract_oneway_data(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    src = result.get('source_info') or {}
+    stacked = bool(src.get('stacked', params.get('stacked', True)))
+    if stacked:
+        r_idx = src.get('response_index', params.get('response_index'))
+        f_idx = src.get('factor_index', params.get('factor_index'))
+        resp_col = sheet.columns[int(r_idx)]
+        factor_col = sheet.columns[int(f_idx)]
+        resp_name = resp_col.name or f'C{int(r_idx) + 1}'
+        factor_name = factor_col.name or f'C{int(f_idx) + 1}'
+        rows = []
+        level_order = []
+        seen = set()
+        for row_idx in range(sheet.row_count):
+            y_val = normalize_numeric(resp_col.values[row_idx] if row_idx < len(resp_col.values) else None)
+            x_val = factor_col.values[row_idx] if row_idx < len(factor_col.values) else None
+            if y_val is not None and x_val is not None and str(x_val).strip() != '':
+                grp = str(x_val).strip()
+                if grp not in seen:
+                    seen.add(grp)
+                    level_order.append(grp)
+                rows.append((row_idx + 1, grp, y_val))
+        return resp_name, factor_name, level_order, rows
+
+    r_indices = list(src.get('response_indices', params.get('response_indices') or []))
+    rows = []
+    level_order = []
+    for idx in r_indices:
+        col = sheet.columns[int(idx)]
+        lvl = col.name or f'C{int(idx) + 1}'
+        level_order.append(lvl)
+        for row_idx, raw_v in enumerate(col.values):
+            nv = normalize_numeric(raw_v)
+            if nv is not None:
+                rows.append((row_idx + 1, lvl, nv))
+    return 'Responses', 'Factor', level_order, rows
+
+
+def _extract_one_sample_t_data(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    st = params.get('settings', {})
+    result = entry.get('result', {})
+    fmt = int(result.get('data_format', st.get('data_format', 0)))
+    if fmt == 2:
+        raise ValueError('Verification requires raw sample data (not summarized statistics).')
+    samples = []
+    for col_spec in st.get('sample_cols') or []:
+        col = _resolve_ws_col(sheet, col_spec)
+        vals = [nv for v in col.values if (nv := normalize_numeric(v)) is not None]
+        if len(vals) < 2:
+            raise ValueError(f"Column '{col.name}' must contain at least 2 valid numeric observations.")
+        samples.append((col.name, vals))
+    if not samples:
+        raise ValueError('One-Sample t verification requires at least one sample column.')
+    return samples
+
+
+def _extract_paired_t_data(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    st = params.get('settings', {})
+    result = entry.get('result', {})
+    fmt = int(result.get('data_format', st.get('data_format', 1)))
+    if fmt == 2:
+        raise ValueError('Verification requires raw paired data (not summarized statistics).')
+    col1 = _resolve_ws_col(sheet, st['sample1_col'])
+    col2 = _resolve_ws_col(sheet, st['sample2_col'])
+    vals1 = []
+    vals2 = []
+    n_rows = max(len(col1.values), len(col2.values))
+    for i in range(n_rows):
+        v1 = normalize_numeric(col1.values[i] if i < len(col1.values) else None)
+        v2 = normalize_numeric(col2.values[i] if i < len(col2.values) else None)
+        if v1 is not None and v2 is not None:
+            vals1.append(v1)
+            vals2.append(v2)
+    if len(vals1) < 2:
+        raise ValueError('Paired t verification requires at least 2 complete numeric pairs.')
+    return col1.name, vals1, col2.name, vals2
+
+
+def _build_two_sample_t_script(sheet, entry):
+    result = entry['result']
+    s1_name, vals1, s2_name, vals2 = _extract_two_sample_t_data(sheet, entry)
+    assume_equal = bool(result.get('assume_equal_variances', False))
+    conf_level = float(result.get('confidence_level', 95.0))
+    hyp_diff = float(result.get('hypothesized_difference', 0.0))
+    alt = result.get('alternative', 'not_equal')
+    r_alt = _alt_to_r(alt)
+    s1 = result['sample1']
+    s2 = result['sample2']
+
+    metrics = [
+        ('Sample 1 N', s1['n'], 'n1'),
+        ('Sample 1 Mean', s1['mean'], 'm1'),
+        ('Sample 1 StDev', s1['stdev'], 'sd1'),
+        ('Sample 1 SE Mean', s1['se_mean'], 'se1'),
+        ('Sample 2 N', s2['n'], 'n2'),
+        ('Sample 2 Mean', s2['mean'], 'm2'),
+        ('Sample 2 StDev', s2['stdev'], 'sd2'),
+        ('Sample 2 SE Mean', s2['se_mean'], 'se2'),
+        ('Difference', result['difference'], 'diff_est'),
+        ('SE Difference', result['se_difference'], 'se_diff'),
+    ]
+    if assume_equal and result.get('pooled_stdev') is not None:
+        metrics.append(('Pooled StDev', result['pooled_stdev'], 'pooled_sd'))
+    metrics.extend([
+        ('DF', result['df'], 'df_val'),
+        ('T-Value', result['t_statistic'], 't_val'),
+        ('P-Value', result['p_value'], 'p_val'),
+    ])
+    if result.get('ci_lower') is not None:
+        metrics.append(('CI Lower', result['ci_lower'], 'ci_low'))
+    if result.get('ci_upper') is not None:
+        metrics.append(('CI Upper', result['ci_upper'], 'ci_high'))
+
+    return f"""# Self-contained base-R verification for StatCraft Two-Sample t-Test
+# Requires base R only (no external CRAN packages).
+
+s1_name <- {json.dumps(s1_name, ensure_ascii=False)}
+s2_name <- {json.dumps(s2_name, ensure_ascii=False)}
+x1 <- {_vector(vals1)}
+x2 <- {_vector(vals2)}
+conf_level <- {repr(conf_level / 100.0)}
+hyp_diff <- {repr(hyp_diff)}
+assume_equal <- {_r_bool(assume_equal)}
+r_alt <- {json.dumps(r_alt)}
+
+n1 <- length(x1); m1 <- mean(x1); sd1 <- sd(x1); se1 <- sd1 / sqrt(n1)
+n2 <- length(x2); m2 <- mean(x2); sd2 <- sd(x2); se2 <- sd2 / sqrt(n2)
+diff_est <- m1 - m2
+pooled_sd <- sqrt(((n1 - 1) * sd1^2 + (n2 - 1) * sd2^2) / (n1 + n2 - 2))
+
+tt <- t.test(x1, x2, alternative = r_alt, mu = hyp_diff, var.equal = assume_equal, conf.level = conf_level)
+print(tt)
+df_val <- as.numeric(tt$parameter)
+t_val <- as.numeric(tt$statistic)
+p_val <- as.numeric(tt$p.value)
+se_diff <- as.numeric(tt$stderr)
+ci_low <- as.numeric(tt$conf.int[1L])
+ci_high <- as.numeric(tt$conf.int[2L])
+
+cat("Runtime\\n")
+print(sessionInfo())
+
+cat("\\nStatCraft versus R\\n")
+reference <- {_vector([m[1] for m in metrics])}
+actual <- c({', '.join(m[2] for m in metrics)})
+difference <- actual - reference
+limit <- 1e-7 + 1e-6 * abs(reference)
+matches <- is.finite(difference) & abs(difference) <= limit
+comparison <- data.frame(Metric = {_r_str_vector([m[0] for m in metrics])}, StatCraft = reference,
+                         R = actual, Difference = difference, WithinTolerance = matches)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+boxplot(list(x1, x2), names = c(s1_name, s2_name), col = c("#DCEBF5", "#FDE6CC"),
+        border = c("#25729C", "#B45309"), ylab = "Value",
+        main = paste("Two-Sample t Comparison:", s1_name, "vs", s2_name))
+stripchart(list(x1, x2), vertical = TRUE, method = "jitter", add = TRUE, pch = 19, col = "#193354")
+"""
+
+
+def _build_one_sample_t_script(sheet, entry):
+    result = entry['result']
+    raw_samples = _extract_one_sample_t_data(sheet, entry)
+    res_samples = result.get('samples') or []
+    if len(res_samples) != len(raw_samples):
+        raise ValueError('One-Sample t column count mismatch against saved result.')
+
+    conf_level = float(result.get('confidence_level', 95.0))
+    perform_test = bool(result.get('perform_test', True))
+    hyp_mean = float(result.get('hypothesized_mean', 0.0))
+    r_alt = _alt_to_r(result.get('alternative', 'not_equal'))
+
+    r_blocks = []
+    metric_labels = []
+    metric_refs = []
+    metric_exprs = []
+    for idx, ((col_name, vals), s_res) in enumerate(zip(raw_samples, res_samples), 1):
+        prefix = '' if len(raw_samples) == 1 else f'{col_name}: '
+        r_blocks.append(f"""x_{idx} <- {_vector(vals)}
+n_{idx} <- length(x_{idx}); m_{idx} <- mean(x_{idx}); sd_{idx} <- sd(x_{idx}); se_{idx} <- sd_{idx} / sqrt(n_{idx})
+tt_{idx} <- t.test(x_{idx}, alternative = r_alt, mu = hyp_mean, conf.level = conf_level)
+print(tt_{idx})
+df_{idx} <- as.numeric(tt_{idx}$parameter)
+t_{idx} <- as.numeric(tt_{idx}$statistic)
+p_{idx} <- as.numeric(tt_{idx}$p.value)
+ci_low_{idx} <- as.numeric(tt_{idx}$conf.int[1L])
+ci_high_{idx} <- as.numeric(tt_{idx}$conf.int[2L])""")
+        metric_labels.extend([f'{prefix}N', f'{prefix}Mean', f'{prefix}StDev', f'{prefix}SE Mean', f'{prefix}DF'])
+        metric_refs.extend([s_res['n'], s_res['mean'], s_res['sd'], s_res['se_mean'], s_res['df']])
+        metric_exprs.extend([f'n_{idx}', f'm_{idx}', f'sd_{idx}', f'se_{idx}', f'df_{idx}'])
+        if s_res.get('ci_lower') is not None:
+            metric_labels.append(f'{prefix}CI Lower')
+            metric_refs.append(s_res['ci_lower'])
+            metric_exprs.append(f'ci_low_{idx}')
+        if s_res.get('ci_upper') is not None:
+            metric_labels.append(f'{prefix}CI Upper')
+            metric_refs.append(s_res['ci_upper'])
+            metric_exprs.append(f'ci_high_{idx}')
+        if perform_test and s_res.get('t_statistic') is not None:
+            metric_labels.extend([f'{prefix}T-Value', f'{prefix}P-Value'])
+            metric_refs.extend([s_res['t_statistic'], s_res['p_value']])
+            metric_exprs.extend([f't_{idx}', f'p_{idx}'])
+
+    plot_block = f"""old <- par(mfrow = c(length(samples_list), 1), mar = c(4, 4, 3, 1))
+for (nm in names(samples_list)) {{
+  vals <- samples_list[[nm]]
+  hist(vals, main = paste("One-Sample t Distribution:", nm), xlab = nm, col = "#DCEBF5", border = "#25729C")
+  abline(v = mean(vals), col = "#193354", lwd = 2)
+  if ({_r_bool(perform_test)}) abline(v = hyp_mean, col = "#B45309", lwd = 2, lty = 2)
+}}
+par(old)"""
+
+    sample_list_expr = 'list(' + ', '.join(
+        f'{json.dumps(col_name, ensure_ascii=False)} = x_{idx}'
+        for idx, (col_name, _) in enumerate(raw_samples, 1)
+    ) + ')'
+
+    return f"""# Self-contained base-R verification for StatCraft One-Sample t-Test
+# Requires base R only (no external CRAN packages).
+
+conf_level <- {repr(conf_level / 100.0)}
+hyp_mean <- {repr(hyp_mean)}
+r_alt <- {json.dumps(r_alt)}
+
+{chr(10).join(r_blocks)}
+samples_list <- {sample_list_expr}
+
+cat("Runtime\\n")
+print(sessionInfo())
+
+cat("\\nStatCraft versus R\\n")
+reference <- {_vector(metric_refs)}
+actual <- c({', '.join(metric_exprs)})
+difference <- actual - reference
+limit <- 1e-7 + 1e-6 * abs(reference)
+matches <- is.finite(difference) & abs(difference) <= limit
+comparison <- data.frame(Metric = {_r_str_vector(metric_labels)}, StatCraft = reference,
+                         R = actual, Difference = difference, WithinTolerance = matches)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+{plot_block}
+"""
+
+
+def _build_paired_t_script(sheet, entry):
+    result = entry['result']
+    s1_name, vals1, s2_name, vals2 = _extract_paired_t_data(sheet, entry)
+    conf_level = float(result.get('confidence_level', 95.0))
+    hyp_diff = float(result.get('hypothesized_difference', 0.0))
+    r_alt = _alt_to_r(result.get('alternative', 'not_equal'))
+    s1 = result['sample1']
+    s2 = result['sample2']
+    diff_res = result['differences']
+
+    metrics = [
+        ('Sample 1 N', s1['n'], 'n_pairs'),
+        ('Sample 1 Mean', s1['mean'], 'm1'),
+        ('Sample 1 StDev', s1['sd'], 'sd1'),
+        ('Sample 2 N', s2['n'], 'n_pairs'),
+        ('Sample 2 Mean', s2['mean'], 'm2'),
+        ('Sample 2 StDev', s2['sd'], 'sd2'),
+        ('Mean Difference', diff_res['mean'], 'md'),
+        ('StDev Difference', diff_res['sd'], 'sdd'),
+        ('SE Mean Diff', diff_res['se_mean'], 'sed'),
+        ('DF', result['df'], 'df_val'),
+        ('T-Value', result['t_statistic'], 't_val'),
+        ('P-Value', result['p_value'], 'p_val'),
+    ]
+    if diff_res.get('ci_lower') is not None:
+        metrics.append(('CI Lower', diff_res['ci_lower'], 'ci_low'))
+    if diff_res.get('ci_upper') is not None:
+        metrics.append(('CI Upper', diff_res['ci_upper'], 'ci_high'))
+
+    return f"""# Self-contained base-R verification for StatCraft Paired t-Test
+# Requires base R only (no external CRAN packages).
+
+s1_name <- {json.dumps(s1_name, ensure_ascii=False)}
+s2_name <- {json.dumps(s2_name, ensure_ascii=False)}
+x1 <- {_vector(vals1)}
+x2 <- {_vector(vals2)}
+conf_level <- {repr(conf_level / 100.0)}
+hyp_diff <- {repr(hyp_diff)}
+r_alt <- {json.dumps(r_alt)}
+
+n_pairs <- length(x1)
+m1 <- mean(x1); sd1 <- sd(x1)
+m2 <- mean(x2); sd2 <- sd(x2)
+diffs <- x1 - x2
+md <- mean(diffs); sdd <- sd(diffs); sed <- sdd / sqrt(n_pairs)
+
+tt <- t.test(x1, x2, paired = TRUE, alternative = r_alt, mu = hyp_diff, conf.level = conf_level)
+print(tt)
+df_val <- as.numeric(tt$parameter)
+t_val <- as.numeric(tt$statistic)
+p_val <- as.numeric(tt$p.value)
+ci_low <- as.numeric(tt$conf.int[1L])
+ci_high <- as.numeric(tt$conf.int[2L])
+
+cat("Runtime\\n")
+print(sessionInfo())
+
+cat("\\nStatCraft versus R\\n")
+reference <- {_vector([m[1] for m in metrics])}
+actual <- c({', '.join(m[2] for m in metrics)})
+difference <- actual - reference
+limit <- 1e-7 + 1e-6 * abs(reference)
+matches <- is.finite(difference) & abs(difference) <= limit
+comparison <- data.frame(Metric = {_r_str_vector([m[0] for m in metrics])}, StatCraft = reference,
+                         R = actual, Difference = difference, WithinTolerance = matches)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+old <- par(mfrow = c(2, 1), mar = c(4, 4, 3, 1))
+hist(diffs, col = "#DCEBF5", border = "#25729C",
+     main = paste("Paired Differences:", s1_name, "-", s2_name), xlab = "Difference")
+abline(v = md, col = "#193354", lwd = 2)
+abline(v = hyp_diff, col = "#B45309", lwd = 2, lty = 2)
+matplot(rbind(x1, x2), type = "b", pch = 19, col = "#25729C", lty = 1, xaxt = "n",
+        ylab = "Measurement", main = "Paired Before / After Profile")
+axis(1, at = c(1, 2), labels = c(s1_name, s2_name))
+par(old)
+"""
+
+
+def _build_oneway_anova_script(sheet, entry):
+    result = entry['result']
+    resp_name, factor_name, level_order, rows = _extract_oneway_data(sheet, entry)
+    opts = result.get('options') or {}
+    equal_var = bool(opts.get('assume_equal_variances', True))
+    at = result['anova_table']
+    ms = result['model_summary']
+    welch = result.get('welch_anova')
+
+    y_vals = [r[2] for r in rows]
+    grp_vals = [r[1] for r in rows]
+
+    metrics = [
+        ('Factor DF', at['df_factor'], 'df_factor'),
+        ('Factor SS', at['ss_factor'], 'ss_factor'),
+        ('Factor MS', at['ms_factor'], 'ms_factor'),
+        ('Error DF', at['df_error'], 'df_error'),
+        ('Error SS', at['ss_error'], 'ss_error'),
+        ('Error MS', at['ms_error'], 'ms_error'),
+        ('Total DF', at['df_total'], 'df_total'),
+        ('Total SS', at['ss_total'], 'ss_total'),
+        ('F-Value', at['f_value'], 'f_val'),
+        ('P-Value', at['p_value'], 'p_val'),
+        ('Pooled StDev', ms['s'], 's_pooled'),
+        ('R-sq (%)', ms['r_sq'], 'r_sq'),
+        ('R-sq(adj) (%)', ms['r_sq_adj'], 'r_sq_adj'),
+    ]
+
+    for idx, m_row in enumerate(result.get('means') or [], 1):
+        lv = m_row['level']
+        metrics.extend([
+            (f'Group {lv} N', m_row['n'], f'grp_n[{idx}L]'),
+            (f'Group {lv} Mean', m_row['mean'], f'grp_mean[{idx}L]'),
+            (f'Group {lv} StDev', m_row['stdev'], f'grp_sd[{idx}L]'),
+        ])
+
+    welch_code = ''
+    if not equal_var and isinstance(welch, dict):
+        welch_code = """w_res <- oneway.test(y ~ grp, var.equal = FALSE)
+print(w_res)
+welch_f <- as.numeric(w_res$statistic)
+welch_df1 <- as.numeric(w_res$parameter[1L])
+welch_df2 <- as.numeric(w_res$parameter[2L])
+welch_p <- as.numeric(w_res$p.value)"""
+        metrics.extend([
+            ('Welch F-Value', welch['f'], 'welch_f'),
+            ('Welch DF Num', welch['df_num'], 'welch_df1'),
+            ('Welch DF Den', welch['df_den'], 'welch_df2'),
+            ('Welch P-Value', welch['p_value'], 'welch_p'),
+        ])
+
+    tukey_data = (result.get('comparisons') or {}).get('tukey')
+    tukey_code = ''
+    if isinstance(tukey_data, dict) and tukey_data.get('tests'):
+        conf_tukey = float(tukey_data.get('simultaneous_confidence', 95.0)) / 100.0
+        idx_map = {lv: i + 1 for i, lv in enumerate(level_order)}
+        pair_checks = []
+        for t_idx, item in enumerate(tukey_data['tests'], 1):
+            i1 = idx_map[item['level_i']]
+            i2 = idx_map[item['level_j']]
+            lbl = item.get('pair_label', f"{item['level_i']} - {item['level_j']}")
+            pair_checks.append(
+                f"tk_diff_{t_idx} <- grp_mean[{i1}L] - grp_mean[{i2}L]\n"
+                f"tk_se_{t_idx} <- s_pooled * sqrt(0.5 * (1.0 / grp_n[{i1}L] + 1.0 / grp_n[{i2}L]))\n"
+                f"tk_p_{t_idx} <- ptukey(abs(tk_diff_{t_idx}) / tk_se_{t_idx}, k_levels, df_error, lower.tail = FALSE)"
+            )
+            metrics.extend([
+                (f'Tukey Diff ({lbl})', item['difference'], f'tk_diff_{t_idx}'),
+                (f'Tukey Adj P ({lbl})', item['adjusted_p'], f'tk_p_{t_idx}'),
+            ])
+        tukey_code = (
+            f"print(TukeyHSD(fit, conf.level = {repr(conf_tukey)}))\n"
+            + '\n'.join(pair_checks)
+        )
+
+    return f"""# Self-contained base-R verification for StatCraft One-Way ANOVA
+# Requires base R only (no external CRAN packages).
+
+level_order <- {_r_str_vector(level_order)}
+y <- {_vector(y_vals)}
+grp <- factor({_r_str_vector(grp_vals)}, levels = level_order)
+k_levels <- nlevels(grp)
+
+fit <- aov(y ~ grp)
+tbl <- anova(fit)
+print(tbl)
+
+df_factor <- as.numeric(tbl[1L, "Df"])
+ss_factor <- as.numeric(tbl[1L, "Sum Sq"])
+ms_factor <- as.numeric(tbl[1L, "Mean Sq"])
+df_error <- as.numeric(tbl[2L, "Df"])
+ss_error <- as.numeric(tbl[2L, "Sum Sq"])
+ms_error <- as.numeric(tbl[2L, "Mean Sq"])
+df_total <- df_factor + df_error
+ss_total <- ss_factor + ss_error
+f_val <- as.numeric(tbl[1L, "F value"])
+p_val <- as.numeric(tbl[1L, "Pr(>F)"])
+s_pooled <- sqrt(ms_error)
+r_sq <- 100.0 * ss_factor / ss_total
+r_sq_adj <- 100.0 * (1.0 - ms_error / (ss_total / df_total))
+
+grp_n <- as.numeric(tapply(y, grp, length))
+grp_mean <- as.numeric(tapply(y, grp, mean))
+grp_sd <- as.numeric(tapply(y, grp, sd))
+{welch_code}
+{tukey_code}
+
+cat("Runtime\\n")
+print(sessionInfo())
+
+cat("\\nStatCraft versus R\\n")
+reference <- {_vector([m[1] for m in metrics])}
+actual <- c({', '.join(m[2] for m in metrics)})
+difference <- actual - reference
+limit <- 1e-7 + 1e-6 * abs(reference)
+matches <- is.finite(difference) & abs(difference) <= limit
+comparison <- data.frame(Metric = {_r_str_vector([m[0] for m in metrics])}, StatCraft = reference,
+                         R = actual, Difference = difference, WithinTolerance = matches)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+old <- par(mfrow = c(2, 1), mar = c(4, 4, 3, 1))
+boxplot(y ~ grp, col = "#DCEBF5", border = "#25729C",
+        xlab = {json.dumps(factor_name, ensure_ascii=False)},
+        ylab = {json.dumps(resp_name, ensure_ascii=False)},
+        main = paste("One-Way ANOVA:", {json.dumps(resp_name, ensure_ascii=False)}, "by", {json.dumps(factor_name, ensure_ascii=False)}))
+plot(seq_along(level_order), grp_mean, type = "b", pch = 19, col = "#193354", xaxt = "n",
+     xlab = {json.dumps(factor_name, ensure_ascii=False)}, ylab = "Group Mean",
+     main = "Group Means Interval Overview")
+axis(1, at = seq_along(level_order), labels = level_order)
+par(old)
+"""
+
+
 def build_script(presenter, entry):
     recipe = entry.get('recipe', {})
     action = recipe.get('action')
     if action not in SUPPORTED:
         raise ValueError(
             'R verification supports OLS regression, two-level factorial DOE, I-MR, Xbar-R/S, '
-            'Attribute charts (P/NP/C/U/P\'/U\'), Normal Capability, and Crossed Gage R&R.'
+            'Attribute charts (P/NP/C/U/P\'/U\'), Normal Capability, Crossed Gage R&R, '
+            'One-Sample t, Two-Sample t, Paired t, and One-Way ANOVA.'
         )
     if presenter.result_stale(entry) is not False:
         raise ValueError('Rerun the result on its source worksheet before exporting verification inputs.')
@@ -1528,4 +2077,12 @@ def build_script(presenter, entry):
         return _build_capability_script(sheet, entry)
     if action == 'gage_rr':
         return _build_gage_rr_script(sheet, entry)
+    if action == 'two_sample_t':
+        return _build_two_sample_t_script(sheet, entry)
+    if action == 'oneway_anova':
+        return _build_oneway_anova_script(sheet, entry)
+    if action == 'one_sample_t':
+        return _build_one_sample_t_script(sheet, entry)
+    if action == 'paired_t':
+        return _build_paired_t_script(sheet, entry)
     return _build_ols_script(sheet, entry)

@@ -20,7 +20,9 @@ from .engine import normalize_numeric
 from .r_verification import (
     _extract_attribute_rows,
     _extract_capability_rows,
+    _extract_oneway_data,
     _extract_subgroup_rows,
+    _extract_two_sample_t_data,
     _normalize_imr_values,
 )
 from .subgroup_control import c4 as _sub_c4, c5 as _sub_c5, d2 as _sub_d2, d3 as _sub_d3
@@ -62,6 +64,22 @@ def supports(entry):
         return result.get('analysis') == 'capability' and result.get('analysis_mode', 'normal') == 'normal'
     if action == 'gage_rr':
         return result.get('analysis') == 'gage_rr'
+    if action == 'two_sample_t':
+        fmt = result.get('data_format', params.get('settings', {}).get('data_format', 1))
+        return isinstance(result.get('sample1'), dict) and isinstance(result.get('sample2'), dict) and fmt != 2
+    if action == 'oneway_anova':
+        if result.get('analysis') != 'oneway_anova':
+            return False
+        at = result.get('anova_table') or {}
+        f_val = at.get('f_value')
+        if f_val is None or not math.isfinite(float(f_val)):
+            return False
+        opts = result.get('options') or {}
+        if not opts.get('assume_equal_variances', True):
+            welch = result.get('welch_anova')
+            if not isinstance(welch, dict) or welch.get('f') is None or not math.isfinite(float(welch['f'])):
+                return False
+        return True
     return False
 
 
@@ -1634,6 +1652,354 @@ def _build_gage_rr_workbook(presenter, entry):
     return workbook
 
 
+def _build_two_sample_t_workbook(presenter, entry):
+    sheet = presenter.result_worksheet(entry)
+    result = entry['result']
+    s1_name, vals1, s2_name, vals2 = _extract_two_sample_t_data(sheet, entry)
+    assume_equal = bool(result.get('assume_equal_variances', False))
+    conf_level = float(result.get('confidence_level', 95.0))
+    hyp_diff = float(result.get('hypothesized_difference', 0.0))
+    alt = str(result.get('alternative', 'not_equal'))
+    alpha = (100.0 - conf_level) / 100.0
+    tail_p = alpha / 2.0 if alt == 'not_equal' else alpha
+
+    n1 = len(vals1)
+    n2 = len(vals2)
+    end1 = 1 + n1
+    end2 = 1 + n2
+    _check_budget(max(n1, n2) * 4 + 120, 8, max(n1, n2) + 30)
+
+    workbook, summary, inputs, calc = _init_verification_sheets([
+        f"Edit only the blue sample observations on Inputs (fixed sample sizes {n1} and {n2}).",
+        'Two-Sample t equations use classic Excel BETADIST/BETAINV so fractional Welch DF stays exact.',
+        'Green "Match" means Excel matches the saved StatCraft result within 1e-7 + 1e-6 * |ref|.',
+        'After changing Inputs, open Verification and verify row 6 changes when recalculated.',
+    ])
+
+    _headers(inputs, 1, (s1_name, s2_name))
+    for i, val in enumerate(vals1, 2):
+        inputs.cell(i, 1, float(val)).font = _EDITABLE_FONT
+    for i, val in enumerate(vals2, 2):
+        inputs.cell(i, 2, float(val)).font = _EDITABLE_FONT
+    inputs.auto_filter.ref = f'A1:B{max(end1, end2)}'
+
+    df_formula = (
+        '=B2+B6-2'
+        if assume_equal
+        else '=(B4^2/B2+B8^2/B6)^2/((B4^2/B2)^2/(B2-1)+(B8^2/B6)^2/(B6-1))'
+    )
+    se_formula = (
+        '=B13*SQRT(1/B2+1/B6)'
+        if assume_equal
+        else '=SQRT(B4^2/B2+B8^2/B6)'
+    )
+    if alt == 'less_than':
+        p_formula = '=IF(B16<=0,0.5*B17,1-0.5*B17)'
+    elif alt == 'greater_than':
+        p_formula = '=IF(B16>=0,0.5*B17,1-0.5*B17)'
+    else:
+        p_formula = '=B17'
+
+    _headers(calc, 1, ('Quantity', 'Formula'))
+    rows_calc = [
+        ('Sample 1 N', f'=COUNT(Inputs!$A$2:$A${end1})'),
+        ('Sample 1 Mean', f'=AVERAGE(Inputs!$A$2:$A${end1})'),
+        ('Sample 1 StDev', f'=STDEV(Inputs!$A$2:$A${end1})'),
+        ('Sample 1 SE Mean', '=B4/SQRT(B2)'),
+        ('Sample 2 N', f'=COUNT(Inputs!$B$2:$B${end2})'),
+        ('Sample 2 Mean', f'=AVERAGE(Inputs!$B$2:$B${end2})'),
+        ('Sample 2 StDev', f'=STDEV(Inputs!$B$2:$B${end2})'),
+        ('Sample 2 SE Mean', '=B8/SQRT(B6)'),
+        ('Difference', '=B3-B7'),
+        ('Hypothesized Diff', hyp_diff),
+        ('Alpha', alpha),
+        ('Pooled StDev', '=SQRT(((B2-1)*B4^2+(B6-1)*B8^2)/(B2+B6-2))'),
+        ('SE Difference', se_formula),
+        ('DF', df_formula),
+        ('T-Value', '=IF(B14>0,(B10-B11)/B14,0)'),
+        ('Two-Tail P', '=BETADIST(B15/(B15+B16^2),B15/2,0.5)'),
+        ('P-Value', p_formula),
+        ('Tail Probability', tail_p),
+        ('Critical T', '=IF(B19=0.5,0,IF(B19<0.5,SQRT(B15*(1/BETAINV(2*B19,B15/2,0.5)-1)),-SQRT(B15*(1/BETAINV(2*(1-B19),B15/2,0.5)-1))))'),
+        ('CI Lower', '=B10-B20*B14'),
+        ('CI Upper', '=B10+B20*B14'),
+    ]
+    for r_idx, (label, expr) in enumerate(rows_calc, 2):
+        _text(calc, r_idx, 1, label)
+        calc.cell(r_idx, 2, expr)
+
+    # Chart summary table D1:E3
+    _text(calc, 1, 4, 'Sample')
+    _text(calc, 1, 5, 'Mean')
+    _text(calc, 2, 4, s1_name)
+    calc.cell(2, 5, '=IF(Verification!$B$7="Valid",B3,NA())')
+    _text(calc, 3, 4, s2_name)
+    calc.cell(3, 5, '=IF(Verification!$B$7="Valid",B7,NA())')
+
+    summary['B7'] = (
+        f'=IFERROR(IF(AND(COUNT(Inputs!A2:A{end1})={n1},COUNTA(Inputs!A2:A{end1})={n1},'
+        f'COUNT(Inputs!B2:B{end2})={n2},COUNTA(Inputs!B2:B{end2})={n2},'
+        f'Calculations!$B$2>=2,Calculations!$B$6>=2,Calculations!$B$14>0),"Valid","Check inputs"),"Check inputs")'
+    )
+
+    s1 = result['sample1']
+    s2 = result['sample2']
+    references = [
+        ('Sample 1 N', s1['n']),
+        ('Sample 1 Mean', s1['mean']),
+        ('Sample 1 StDev', s1['stdev']),
+        ('Sample 1 SE Mean', s1['se_mean']),
+        ('Sample 2 N', s2['n']),
+        ('Sample 2 Mean', s2['mean']),
+        ('Sample 2 StDev', s2['stdev']),
+        ('Sample 2 SE Mean', s2['se_mean']),
+        ('Difference', result['difference']),
+        ('SE Difference', result['se_difference']),
+    ]
+    formulas = [
+        'Calculations!$B$2',
+        'Calculations!$B$3',
+        'Calculations!$B$4',
+        'Calculations!$B$5',
+        'Calculations!$B$6',
+        'Calculations!$B$7',
+        'Calculations!$B$8',
+        'Calculations!$B$9',
+        'Calculations!$B$10',
+        'Calculations!$B$14',
+    ]
+    if assume_equal and result.get('pooled_stdev') is not None:
+        references.append(('Pooled StDev', result['pooled_stdev']))
+        formulas.append('Calculations!$B$13')
+    references.extend([
+        ('DF', result['df']),
+        ('T-Value', result['t_statistic']),
+        ('P-Value', result['p_value']),
+    ])
+    formulas.extend([
+        'Calculations!$B$15',
+        'Calculations!$B$16',
+        'Calculations!$B$18',
+    ])
+    if result.get('ci_lower') is not None:
+        references.append(('CI Lower', result['ci_lower']))
+        formulas.append('Calculations!$B$21')
+    if result.get('ci_upper') is not None:
+        references.append(('CI Upper', result['ci_upper']))
+        formulas.append('Calculations!$B$22')
+
+    settings = [
+        ('Worksheet', sheet.name),
+        ('Sample 1', s1_name),
+        ('Sample 2', s2_name),
+        ('Equal variances', 'Yes' if assume_equal else 'No (Welch)'),
+        ('Alternative', alt),
+        ('Hypothesized diff', hyp_diff),
+        ('Saved confidence level', conf_level / 100.0),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = BarChart()
+    chart.type = 'col'
+    chart.title = f'Sample Means: {s1_name} vs {s2_name}'
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = 'Sample'
+    chart.y_axis.title = 'Mean'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.legend = None
+    chart.width, chart.height = 17, 9
+    chart.add_data(Reference(calc, min_col=5, min_row=1, max_row=3), titles_from_data=True)
+    chart.set_categories(Reference(calc, min_col=4, min_row=2, max_row=3))
+    chart.series[0].graphicalProperties.solidFill = '25729C'
+    summary.add_chart(chart, 'G10')
+    return workbook
+
+
+def _build_oneway_anova_workbook(presenter, entry):
+    sheet = presenter.result_worksheet(entry)
+    result = entry['result']
+    resp_name, factor_name, level_order, rows = _extract_oneway_data(sheet, entry)
+    opts = result.get('options') or {}
+    equal_var = bool(opts.get('assume_equal_variances', True))
+    at = result['anova_table']
+    ms = result['model_summary']
+    welch = result.get('welch_anova')
+
+    n_obs = len(rows)
+    k = len(level_order)
+    last_in = 1 + n_obs
+    last_grp = 1 + k
+    _check_budget(n_obs * 8 + k * 14 + 120, 22, max(n_obs, k) + 35)
+
+    workbook, summary, inputs, calc = _init_verification_sheets([
+        f"Edit only the blue response values on Inputs (fixed factor membership of {n_obs} rows, {k} groups).",
+        'One-Way ANOVA uses standard Excel COUNTIF/AVERAGEIF/SUMIF/FDIST and BETADIST for Welch DF.',
+        'Green "Match" means Excel matches the saved StatCraft result within 1e-7 + 1e-6 * |ref|.',
+        'After changing Inputs, open Verification and inspect row 6.',
+    ])
+
+    _headers(inputs, 1, ('RowID', factor_name, resp_name))
+    for r_idx, (ws_row1, grp, y_val) in enumerate(rows, 2):
+        inputs.cell(r_idx, 1, ws_row1)
+        _text(inputs, r_idx, 2, grp)
+        inputs.cell(r_idx, 3, float(y_val)).font = _EDITABLE_FONT
+    inputs.auto_filter.ref = f'A1:C{last_in}'
+
+    # Group summary table (A..K)
+    _headers(calc, 1, (
+        'Group', 'N', 'Mean', 'SS Within', 'Variance', 'StDev',
+        'Between Term', 'Welch w', 'Welch w*Mean', 'Welch w*(Mean-Y\')^2', 'Welch u_term',
+    ))
+    for g_idx, grp in enumerate(level_order, 2):
+        _text(calc, g_idx, 1, grp)
+        calc.cell(g_idx, 2, f'=COUNTIF(Inputs!$B$2:$B${last_in},A{g_idx})')
+        calc.cell(g_idx, 3, f'=AVERAGEIF(Inputs!$B$2:$B${last_in},A{g_idx},Inputs!$C$2:$C${last_in})')
+        calc.cell(g_idx, 4, f'=SUMIF($L$2:$L${last_in},A{g_idx},$N$2:$N${last_in})')
+        calc.cell(g_idx, 5, f'=IF(B{g_idx}>1,D{g_idx}/(B{g_idx}-1),0)')
+        calc.cell(g_idx, 6, f'=SQRT(E{g_idx})')
+        calc.cell(g_idx, 7, f'=B{g_idx}*(C{g_idx}-$Q$4)^2')
+        calc.cell(g_idx, 8, f'=IF(E{g_idx}>0,B{g_idx}/E{g_idx},0)')
+        calc.cell(g_idx, 9, f'=H{g_idx}*C{g_idx}')
+        calc.cell(g_idx, 10, f'=H{g_idx}*(C{g_idx}-$Q$19)^2')
+        calc.cell(g_idx, 11, f'=IF(AND(B{g_idx}>1,$Q$18>0),(1-H{g_idx}/$Q$18)^2/(B{g_idx}-1),0)')
+
+    # Row-level squared within-group deviation helper (L..N)
+    _text(calc, 1, 12, 'Row Group')
+    _text(calc, 1, 13, 'Group Mean')
+    _text(calc, 1, 14, 'Within SqDev')
+    for r_idx in range(2, last_in + 1):
+        calc.cell(r_idx, 12, f'=Inputs!B{r_idx}')
+        calc.cell(r_idx, 13, f'=VLOOKUP(L{r_idx},$A$2:$C${last_grp},3,FALSE)')
+        calc.cell(r_idx, 14, f'=(Inputs!C{r_idx}-M{r_idx})^2')
+
+    # Scalar summary block (P..Q)
+    _text(calc, 1, 16, 'Parameter')
+    _text(calc, 1, 17, 'Value')
+    scalar_rows = [
+        ('Total N', f'=COUNT(Inputs!$C$2:$C${last_in})'),
+        ('Levels (k)', k),
+        ('Grand Mean', f'=AVERAGE(Inputs!$C$2:$C${last_in})'),
+        ('Factor DF', '=Q3-1'),
+        ('Error DF', '=Q2-Q3'),
+        ('Total DF', '=Q2-1'),
+        ('Factor SS', f'=SUM(G2:G{last_grp})'),
+        ('Error SS', f'=SUM(D2:D{last_grp})'),
+        ('Total SS', '=Q8+Q9'),
+        ('Factor MS', '=Q8/Q5'),
+        ('Error MS', '=Q9/Q6'),
+        ('F-Value', '=IF(Q12>0,Q11/Q12,NA())'),
+        ('P-Value', '=FDIST(Q13,Q5,Q6)'),
+        ('Pooled StDev', '=SQRT(Q12)'),
+        ('R-sq (%)', '=IF(Q10>0,100*Q8/Q10,0)'),
+        ('R-sq(adj) (%)', '=IF(AND(Q10>0,Q7>0),100*(1-Q12/(Q10/Q7)),0)'),
+        ('Welch Sum w', f'=SUM(H2:H{last_grp})'),
+        ('Welch Y\'', '=IF(Q18>0,SUM(I2:I' + str(last_grp) + ')/Q18,NA())'),
+        ('Welch Term U', f'=SUM(K2:K{last_grp})'),
+        ('Welch DF1', '=Q3-1'),
+        ('Welch DF2', '=IF(Q20>0,(Q3^2-1)/(3*Q20),NA())'),
+        ('Welch F-Value', '=IF(Q20>0,(SUM(J2:J' + str(last_grp) + ')/Q21)/(1+(2*(Q3-2)/(Q3^2-1))*Q20),NA())'),
+        ('Welch P-Value', '=BETADIST(Q22/(Q22+Q21*Q23),Q22/2,Q21/2)'),
+        ('Min Group Var', f'=MIN(E2:E{last_grp})'),
+        ('Min Group N', f'=MIN(B2:B{last_grp})'),
+    ]
+    for r_idx, (pname, expr) in enumerate(scalar_rows, 2):
+        _text(calc, r_idx, 16, pname)
+        calc.cell(r_idx, 17, expr)
+
+    # Chart summary table S..T
+    _text(calc, 1, 19, factor_name)
+    _text(calc, 1, 20, f'Mean ({resp_name})')
+    for g_idx, grp in enumerate(level_order, 2):
+        _text(calc, g_idx, 19, grp)
+        calc.cell(g_idx, 20, f'=IF(Verification!$B$7="Valid",C{g_idx},NA())')
+
+    if equal_var:
+        summary['B7'] = (
+            f'=IFERROR(IF(AND(COUNT(Inputs!C2:C{last_in})={n_obs},COUNTA(Inputs!C2:C{last_in})={n_obs},'
+            f'Calculations!$Q$2>Calculations!$Q$3,Calculations!$Q$26>=1,Calculations!$Q$12>0),"Valid","Check inputs"),"Check inputs")'
+        )
+    else:
+        summary['B7'] = (
+            f'=IFERROR(IF(AND(COUNT(Inputs!C2:C{last_in})={n_obs},COUNTA(Inputs!C2:C{last_in})={n_obs},'
+            f'Calculations!$Q$2>Calculations!$Q$3,Calculations!$Q$26>=2,Calculations!$Q$25>0,'
+            f'ISNUMBER(Calculations!$Q$23)),"Valid","Check inputs"),"Check inputs")'
+        )
+
+    references = [
+        ('Factor DF', at['df_factor']),
+        ('Factor SS', at['ss_factor']),
+        ('Factor MS', at['ms_factor']),
+        ('Error DF', at['df_error']),
+        ('Error SS', at['ss_error']),
+        ('Error MS', at['ms_error']),
+        ('Total DF', at['df_total']),
+        ('Total SS', at['ss_total']),
+        ('F-Value', at['f_value']),
+        ('P-Value', at['p_value']),
+        ('Pooled StDev', ms['s']),
+        ('R-sq (%)', ms['r_sq']),
+        ('R-sq(adj) (%)', ms['r_sq_adj']),
+    ]
+    formulas = [
+        'Calculations!$Q$5',
+        'Calculations!$Q$8',
+        'Calculations!$Q$11',
+        'Calculations!$Q$6',
+        'Calculations!$Q$9',
+        'Calculations!$Q$12',
+        'Calculations!$Q$7',
+        'Calculations!$Q$10',
+        'Calculations!$Q$13',
+        'Calculations!$Q$14',
+        'Calculations!$Q$15',
+        'Calculations!$Q$16',
+        'Calculations!$Q$17',
+    ]
+    if not equal_var and isinstance(welch, dict):
+        references.extend([
+            ('Welch F-Value', welch['f']),
+            ('Welch DF Num', welch['df_num']),
+            ('Welch DF Den', welch['df_den']),
+            ('Welch P-Value', welch['p_value']),
+        ])
+        formulas.extend([
+            'Calculations!$Q$23',
+            'Calculations!$Q$21',
+            'Calculations!$Q$22',
+            'Calculations!$Q$24',
+        ])
+    for g_idx, m_row in enumerate(result.get('means') or [], 2):
+        references.append((f"Group {m_row['level']} Mean", m_row['mean']))
+        formulas.append(f'Calculations!$C${g_idx}')
+
+    settings = [
+        ('Worksheet', sheet.name),
+        ('Response', resp_name),
+        ('Factor', factor_name),
+        ('Equal variances', 'Yes' if equal_var else 'No (Welch)'),
+        ('Groups (k)', k),
+        ('Saved confidence level', float(opts.get('confidence', 0.95))),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = BarChart()
+    chart.type = 'col'
+    chart.title = f'Group Means: {resp_name} by {factor_name}'
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = factor_name
+    chart.y_axis.title = f'Mean ({resp_name})'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.legend = None
+    chart.width, chart.height = 17, 9
+    chart.add_data(Reference(calc, min_col=20, min_row=1, max_row=last_grp), titles_from_data=True)
+    chart.set_categories(Reference(calc, min_col=19, min_row=2, max_row=last_grp))
+    chart.series[0].graphicalProperties.solidFill = '25729C'
+    summary.add_chart(chart, 'G10')
+    return workbook
+
+
 def build_workbook(presenter, entry):
     """Build an editable workbook with fixed membership of the originally analyzed rows."""
     if isinstance(entry, dict) and entry.get('recipe', {}).get('action') == 'attribute_control_chart':
@@ -1641,6 +2007,8 @@ def build_workbook(presenter, entry):
         ct = str(result.get('chart_type', result.get('chart', ''))).upper().strip().replace('′', "'")
         if ct in ("P'", "U'"):
             raise ValueError("Excel verification supports P, NP, C, and U attribute charts (use R Workbench for Laney P'/U').")
+    if isinstance(entry, dict) and entry.get('recipe', {}).get('action') == 'two_sample_t' and not supports(entry):
+        raise ValueError('Excel verification requires raw sample data (not summarized statistics).')
     if isinstance(entry, dict) and entry.get('recipe', {}).get('action') in _FACTORIAL and not supports(entry):
         raise ValueError(
             'Excel verification supports two-level numeric factorials with numeric blocks '
@@ -1649,7 +2017,8 @@ def build_workbook(presenter, entry):
     if not supports(entry):
         raise ValueError(
             'Excel verification supports continuous main-effects regression, two-level factorial DOE, '
-            'I-MR, Xbar-R/S, Attribute (P/NP/C/U), Normal Capability, and Crossed Gage R&R.'
+            'I-MR, Xbar-R/S, Attribute (P/NP/C/U), Normal Capability, Crossed Gage R&R, '
+            'Two-Sample t, and One-Way ANOVA.'
         )
     if presenter.result_stale(entry) is not False:
         raise ValueError('Rerun the result on its source worksheet before exporting verification inputs.')
@@ -1665,6 +2034,10 @@ def build_workbook(presenter, entry):
         return _build_capability_workbook(presenter, entry)
     if action == 'gage_rr':
         return _build_gage_rr_workbook(presenter, entry)
+    if action == 'two_sample_t':
+        return _build_two_sample_t_workbook(presenter, entry)
+    if action == 'oneway_anova':
+        return _build_oneway_anova_workbook(presenter, entry)
     return _build_ols_workbook(presenter, entry)
 
 
