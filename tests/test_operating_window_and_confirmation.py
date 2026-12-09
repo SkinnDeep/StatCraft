@@ -13,7 +13,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QToolButton
 from scipy import stats
 
-from statcraft import recipes
+from statcraft import operating_window_report, recipes
 from statcraft.app import Presenter
 from statcraft.confirmation_experiments import (
     create_confirmation_plan,
@@ -82,6 +82,98 @@ class OperatingWindowAndConfirmationTests(unittest.TestCase):
                 presenter.operating_window_sensitivity(baseline, 0, 20.0)
         finally:
             win.hide()
+            win.deleteLater()
+            _APP.processEvents()
+
+    def test_multi_factor_drift_and_spec_limit_sensitivity_dialog_report_and_mpx(self):
+        presenter = self.presenter
+        y_entry, v_entry = presenter.load_chemical_operating_window_demo()
+        specs, options = chemical_operating_window_defaults(y_entry['recipe'], v_entry['recipe'])
+        baseline = presenter.operating_window_3d(specs, 0, 1, options)
+        base_pct = baseline['result']['window_summary']['drift_feasible_pct']
+
+        # No-change rejection, inverted bounds, and empty bounds validation
+        with self.assertRaisesRegex(ValueError, 'different from the baseline'):
+            presenter.operating_window_sensitivity(baseline)
+        with self.assertRaisesRegex(ValueError, 'Lower spec limit'):
+            presenter.operating_window_sensitivity(baseline, spec_overrides={'Yield': {'lower': 95.0, 'upper': 90.0}})
+        with self.assertRaisesRegex(ValueError, 'at least one'):
+            presenter.operating_window_sensitivity(baseline, spec_overrides={'Yield': {'lower': None, 'upper': None}})
+
+        # Combined multi-factor drift widening + response LSL tightening
+        scenario = presenter.operating_window_sensitivity(
+            baseline,
+            drift_overrides={0: 6.0, 1: 0.35},
+            spec_overrides={'Yield': {'lower': 89.0, 'upper': None}},
+            scenario_name='Strict Yield + Wide Drift',
+        )
+        res = scenario['result']
+        self.assertEqual(scenario['title'], 'Sensitivity: Strict Yield + Wide Drift')
+        sens = res['sensitivity']
+        self.assertEqual(len(sens['changes']), 3)
+        self.assertEqual([c['kind'] for c in sens['changes']], ['drift', 'drift', 'spec'])
+        self.assertLess(res['window_summary']['drift_feasible_pct'], base_pct)
+
+        secs = operating_window_report.sections(res)
+        first_title, _, first_rows = secs[0]
+        self.assertEqual(first_title, 'Sensitivity: Strict Yield + Wide Drift')
+        row_labels = [r[0] for r in first_rows]
+        self.assertTrue(any('drift (±)' in lbl for lbl in row_labels))
+        self.assertTrue(any('spec limits' in lbl for lbl in row_labels))
+        self.assertIn('Original setting min drift margin', row_labels)
+        txt = operating_window_report.text_report(res)
+        self.assertIn('>= 89', txt)
+
+        # MPX save/reopen + recipe rerun fidelity
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'multi_sensitivity.mpx'
+            presenter.save(path)
+            loaded = Presenter()
+            loaded.load(path)
+            saved = next(e for e in loaded.history if e['entry_id'] == scenario['entry_id'])
+            self.assertEqual(saved['result']['sensitivity']['changes'], sens['changes'])
+            self.assertEqual(loaded.rerun_result(saved)['result']['window_summary'], res['window_summary'])
+
+        # Exercise upgraded OperatingWindowSensitivityDialog offscreen
+        win = ModernWindow(presenter)
+        try:
+            dlg = OperatingWindowSensitivityDialog(win, baseline)
+            dlg.show()
+            _APP.processEvents()
+            self.assertGreaterEqual(dlg.drift_table.rowCount(), 2)
+            self.assertEqual(dlg.spec_table.rowCount(), 2)
+            self.assertFalse(dlg.error.isVisible())
+
+            # Invalid spec error shows inline AutoErrorLabel and preserves dialog
+            yield_idx = baseline['result']['responses'][0]['response_index']
+            lo_edit, hi_edit = dlg._spec_edits[yield_idx]
+            lo_edit.setText('95')
+            hi_edit.setText('90')
+            hist_before = len(presenter.history)
+            dlg.validate()
+            self.assertTrue(dlg.error.isVisible())
+            self.assertIn('Lower spec limit', dlg.error.text())
+            self.assertEqual(len(presenter.history), hist_before)
+
+            # Reset to Baseline clears error & restores baseline edits
+            dlg.reset_to_baseline()
+            self.assertFalse(dlg.error.isVisible())
+
+            # Valid multi-factor drift + spec tightening through the dialog
+            p0 = dlg._numeric_predictors[0]['index']
+            p1 = dlg._numeric_predictors[1]['index']
+            dlg._drift_edits[p0].setText('5.0')
+            dlg._drift_edits[p1].setText('0.30')
+            lo_edit.setText('88.5')
+            dlg.label_edit.setText('Dialog Combined Scenario')
+            dlg.validate()
+            self.assertIsNotNone(dlg.entry)
+            self.assertEqual(dlg.entry['title'], 'Sensitivity: Dialog Combined Scenario')
+            self.assertEqual(len(dlg.entry['result']['sensitivity']['changes']), 3)
+        finally:
+            presenter.dirty = False
+            presenter._results_dirty = False
+            win.close()
             win.deleteLater()
             _APP.processEvents()
 

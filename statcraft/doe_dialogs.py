@@ -1239,6 +1239,12 @@ class AnalyzeFactorialDialog(QDialog):
             self.max_order = 1
         self.plot_residuals = True
         self.show_factor_coding = True
+        self.storage = {
+            "fits": False,
+            "residuals": False,
+            "standardized_residuals": False,
+            "leverages": False,
+        }
         factors = doe_meta.get("factors", [])
         self.factor_indices = [
             f["column_index"]
@@ -1275,7 +1281,7 @@ class AnalyzeFactorialDialog(QDialog):
             ("Stepwise…", None),
             ("Graphs…", self.graphs),
             ("Results…", self.results),
-            ("Storage…", None),
+            ("Storage…", self.storage_options),
         )):
             button = QPushButton(title)
             button.setAutoDefault(False)
@@ -1387,6 +1393,35 @@ class AnalyzeFactorialDialog(QDialog):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.show_factor_coding = coding.isChecked()
 
+    def storage_options(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Analyze Factorial Design: Storage")
+        dialog.setStyleSheet(dialog_stylesheet(is_dark_active(self)))
+        dialog.setSizeGripEnabled(True)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Diagnostic columns to store in the worksheet:"))
+        chk_fits = QCheckBox("Fits (Fitted Values)")
+        chk_fits.setChecked(bool(self.storage.get("fits", False)))
+        layout.addWidget(chk_fits)
+        chk_residuals = QCheckBox("Residuals")
+        chk_residuals.setChecked(bool(self.storage.get("residuals", False)))
+        layout.addWidget(chk_residuals)
+        chk_std = QCheckBox("Standardized Residuals")
+        chk_std.setChecked(bool(self.storage.get("standardized_residuals", False)))
+        layout.addWidget(chk_std)
+        chk_lev = QCheckBox("Leverages (Hi)")
+        chk_lev.setChecked(bool(self.storage.get("leverages", False)))
+        layout.addWidget(chk_lev)
+        buttons(dialog, layout)
+        clamp_dialog_to_screen(dialog, 360, 210, min_w=320, min_h=180)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.storage = {
+                "fits": chk_fits.isChecked(),
+                "residuals": chk_residuals.isChecked(),
+                "standardized_residuals": chk_std.isChecked(),
+                "leverages": chk_lev.isChecked(),
+            }
+
     def validate(self):
         try:
             responses = resolve_variables(self.response.text(), self.worksheet)
@@ -1409,6 +1444,8 @@ class AnalyzeFactorialDialog(QDialog):
                 plot_residuals=self.plot_residuals,
                 show_factor_coding=self.show_factor_coding,
             )
+            if any(self.storage.values()):
+                self.parameters["storage"] = dict(self.storage)
         except (ValueError, TypeError) as exc:
             self.error.setText(str(exc))
             return

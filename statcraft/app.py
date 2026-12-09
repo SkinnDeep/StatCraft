@@ -1135,8 +1135,18 @@ class Presenter:
         )
         return self._record(result['title'], result, recipe={'action': 'operating_window_3d', 'parameters': parameters})
 
-    def operating_window_sensitivity(self, baseline, factor_index, drift):
-        """Branch an intact operating window by changing one drift tolerance."""
+    def operating_window_sensitivity(
+        self,
+        baseline,
+        factor_index=None,
+        drift=None,
+        *,
+        drift_overrides=None,
+        spec_overrides=None,
+        scenario_name=None,
+    ):
+        """Branch an intact operating window across one or more drift tolerances and spec limits."""
+        import math
         from .operating_window import evaluate_operating_window, operating_window_settings
 
         recipe = baseline.get('recipe', {})
@@ -1146,31 +1156,145 @@ class Presenter:
             raise ValueError('Rerun the baseline Operating Window on its source worksheet first.')
         source = self.result_worksheet(baseline)
         original = baseline['result']
-        predictor = next((p for p in original['predictors']
-                          if p['index'] == factor_index and p['role'] != 'factor'), None)
-        if predictor is None:
-            raise ValueError('Choose a numeric factor from the baseline.')
+
+        numeric_predictors = {
+            p['index']: p for p in original['predictors'] if p['role'] != 'factor'
+        }
         parameters = copy.deepcopy(recipe['parameters'])
         options = parameters['options']
-        drifts = {item['index']: item['delta'] for item in options['drifts']}
-        old_drift = drifts.get(factor_index, 0.0)
-        drifts[factor_index] = drift
-        options['drifts'] = drifts
+        base_drifts = {
+            idx: float(next((d['delta'] for d in options.get('drifts', []) if d['index'] == idx), 0.0))
+            for idx in numeric_predictors
+        }
+        merged_drifts = dict(base_drifts)
+
+        if factor_index is not None:
+            if factor_index not in numeric_predictors:
+                raise ValueError('Choose a numeric factor from the baseline.')
+            merged_drifts[factor_index] = drift
+
+        if drift_overrides:
+            for key, val in drift_overrides.items():
+                idx = int(key) if not isinstance(key, int) else key
+                if idx not in numeric_predictors:
+                    raise ValueError('Choose numeric factors from the baseline.')
+                merged_drifts[idx] = val
+
+        options['drifts'] = merged_drifts
         options['selected_setting'] = original['robust_setting']['factors_by_index']
         options = operating_window_settings(options)
-        new_drift = next(item['delta'] for item in options['drifts'] if item['index'] == factor_index)
-        if new_drift == old_drift:
-            raise ValueError('Enter a drift tolerance different from the baseline.')
         parameters['options'] = options
+        new_drifts = {
+            idx: float(next((d['delta'] for d in options['drifts'] if d['index'] == idx), 0.0))
+            for idx in numeric_predictors
+        }
+
+        def _norm_bound(raw_val):
+            if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+                return None
+            num = float(raw_val)
+            if not math.isfinite(num):
+                raise ValueError('Specification limits must be finite numbers.')
+            return num
+
+        response_specs = parameters['response_specs']
+        orig_responses = original.get('responses', [])
+        base_specs = {}
+        new_specs = {}
+        override_map = {}
+        if spec_overrides:
+            for raw_k, raw_v in spec_overrides.items():
+                override_map[raw_k] = raw_v
+
+        for pos, (spec, orig_r) in enumerate(zip(response_specs, orig_responses)):
+            r_idx = orig_r.get('response_index', pos)
+            r_name = orig_r.get('response_name', f'Response {pos + 1}')
+            old_lo = _norm_bound(spec.get('lower'))
+            old_hi = _norm_bound(spec.get('upper'))
+            base_specs[str(r_idx)] = {'name': r_name, 'lower': old_lo, 'upper': old_hi}
+
+            ov = None
+            for cand in (r_idx, str(r_idx), r_name, pos):
+                if cand in override_map:
+                    ov = override_map[cand]
+                    break
+            if ov is None and override_map:
+                low_name = r_name.casefold()
+                for ok, ov_val in override_map.items():
+                    if isinstance(ok, str) and ok.casefold() == low_name:
+                        ov = ov_val
+                        break
+            if ov is not None:
+                if not isinstance(ov, dict):
+                    raise ValueError(f"Invalid specification override for '{r_name}'.")
+                new_lo = _norm_bound(ov.get('lower', old_lo))
+                new_hi = _norm_bound(ov.get('upper', old_hi))
+                if new_lo is None and new_hi is None:
+                    raise ValueError(f"Specify at least one lower or upper limit for '{r_name}'.")
+                if new_lo is not None and new_hi is not None and new_lo >= new_hi:
+                    raise ValueError(f"Lower spec limit must be less than Upper spec limit for '{r_name}'.")
+                spec['lower'] = new_lo
+                spec['upper'] = new_hi
+            else:
+                new_lo, new_hi = old_lo, old_hi
+            new_specs[str(r_idx)] = {'name': r_name, 'lower': new_lo, 'upper': new_hi}
+
+        changes = []
+        for idx in numeric_predictors:
+            if new_drifts[idx] != base_drifts[idx]:
+                changes.append({
+                    'kind': 'drift',
+                    'index': idx,
+                    'name': numeric_predictors[idx]['name'],
+                    'baseline': base_drifts[idx],
+                    'scenario': new_drifts[idx],
+                })
+        for pos, orig_r in enumerate(orig_responses):
+            r_idx = orig_r.get('response_index', pos)
+            key = str(r_idx)
+            b_sp = base_specs[key]
+            n_sp = new_specs[key]
+            if (n_sp['lower'], n_sp['upper']) != (b_sp['lower'], b_sp['upper']):
+                changes.append({
+                    'kind': 'spec',
+                    'response_index': r_idx,
+                    'name': b_sp['name'],
+                    'baseline_lower': b_sp['lower'],
+                    'baseline_upper': b_sp['upper'],
+                    'scenario_lower': n_sp['lower'],
+                    'scenario_upper': n_sp['upper'],
+                })
+
+        if not changes:
+            raise ValueError('Enter a drift tolerance or specification limit different from the baseline.')
+
         result = evaluate_operating_window(source, **parameters)
-        result['title'] = f"Sensitivity: {predictor['name']} drift ±{new_drift:g}"
+        cleaned_label = scenario_name.strip() if isinstance(scenario_name, str) and scenario_name.strip() else ''
+        if cleaned_label:
+            result['title'] = f"Sensitivity: {cleaned_label}"
+        elif len(changes) == 1 and changes[0]['kind'] == 'drift':
+            result['title'] = f"Sensitivity: {changes[0]['name']} drift ±{changes[0]['scenario']:g}"
+        elif len(changes) == 1 and changes[0]['kind'] == 'spec':
+            result['title'] = f"Sensitivity: {changes[0]['name']} spec limits"
+        else:
+            shown = ', '.join(c['name'] for c in changes[:3])
+            suffix = '…' if len(changes) > 3 else ''
+            result['title'] = f"Sensitivity: {len(changes)} assumptions ({shown}{suffix})"
+
         result['selected_setting']['label'] = 'Original Recommended Setting'
+        first_drift = next((c for c in changes if c['kind'] == 'drift'), None)
         result['sensitivity'] = {
             'baseline_title': baseline['title'],
             'baseline_id': baseline.get('entry_id'),
-            'factor': predictor['name'],
-            'baseline_drift': old_drift,
-            'scenario_drift': new_drift,
+            'factor': first_drift['name'] if (len(changes) == 1 and first_drift) else ', '.join(c['name'] for c in changes),
+            'baseline_drift': first_drift['baseline'] if first_drift else None,
+            'scenario_drift': first_drift['scenario'] if first_drift else None,
+            'baseline_drifts': {str(k): v for k, v in base_drifts.items()},
+            'scenario_drifts': {str(k): v for k, v in new_drifts.items()},
+            'baseline_specs': base_specs,
+            'scenario_specs': new_specs,
+            'changes': changes,
+            'scenario_label': cleaned_label or None,
             'baseline_window': original['window_summary']['drift_feasible_pct'],
             'baseline_empty': original['empty_window'],
             'baseline_setting': original['robust_setting'],
@@ -6223,13 +6347,65 @@ class Presenter:
             }
         return self._record("Factorial Design",result)
 
-    def analyze_factorial(self,response_index,factor_indices,max_order=2,confidence=.95,plot_residuals=True,show_factor_coding=True,selected_terms=None,include_blocks=None):
+    def _store_factorial_columns(self, result, storage):
+        """Append requested factorial diagnostic columns aligned to source worksheet rows."""
+        indices = result.get('row_indices', [])
+        n_rows = self.worksheet.row_count
+        existing = {c.name.upper() for c in self.worksheet.columns if c.name}
+
+        def _next_col_name(base_prefix):
+            cand = base_prefix
+            if cand not in existing:
+                existing.add(cand)
+                return cand
+            idx = 1
+            while f"{base_prefix}{idx}" in existing:
+                idx += 1
+            chosen = f"{base_prefix}{idx}"
+            existing.add(chosen)
+            return chosen
+
+        def _make_full_col(values_subset):
+            full = [None] * n_rows
+            for orig_idx, val in zip(indices, values_subset):
+                if 0 <= orig_idx < n_rows and val is not None:
+                    full[orig_idx] = float(val)
+            return full
+
+        stored = []
+        mapping = (
+            ('fits', 'fitted', 'FITS'),
+            ('residuals', 'residuals', 'RESI'),
+            ('standardized_residuals', 'standardized_residuals', 'SRES'),
+            ('leverages', 'leverages', 'HI'),
+        )
+        for opt_key, res_key, prefix in mapping:
+            if not storage.get(opt_key):
+                continue
+            vals = result.get(res_key)
+            if vals is None:
+                continue
+            col_name = _next_col_name(prefix)
+            col = Column(col_name, 'number', _make_full_col(vals))
+            if self.native_project is not None and not getattr(self.native_project, "statcraft_owned", False):
+                from .mpx_columns import independent_metadata
+                col.metadata = independent_metadata()
+            self.worksheet.columns.append(col)
+            stored.append(col_name)
+        if stored:
+            self.dirty = True
+            result['stored_columns'] = stored
+        return stored
+
+    def analyze_factorial(self,response_index,factor_indices,max_order=2,confidence=.95,plot_residuals=True,show_factor_coding=True,selected_terms=None,include_blocks=None,storage=None):
         if type(plot_residuals) is not bool or type(show_factor_coding) is not bool: raise ValueError("Choose valid DOE graph and result options.")
         from .doe import analyze_factorial
         result=analyze_factorial(self.worksheet,response_index,factor_indices,max_order,confidence,selected_terms,include_blocks=include_blocks)
         result['plot_residuals']=plot_residuals; result['show_factor_coding']=show_factor_coding
         result['effects']=[{'term':c['name'],'effect':c['effect'],'standard_error':c['effect_se'],'t':c['t'],'p_value':c['p_value'],
                             'ci_low':c['effect_ci_low'],'ci_high':c['effect_ci_high']} for c in result['coefficients'][1:]]
+        if isinstance(storage, dict) and any(storage.get(k) for k in ('fits', 'residuals', 'standardized_residuals', 'leverages')):
+            self._store_factorial_columns(result, storage)
         parameters=dict(response_index=response_index,factor_indices=list(factor_indices),max_order=max_order,confidence=confidence,plot_residuals=plot_residuals,show_factor_coding=show_factor_coding)
         if include_blocks is not None: parameters['include_blocks']=include_blocks
         action='analyze_factorial'

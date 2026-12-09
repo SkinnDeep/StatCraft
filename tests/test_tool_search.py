@@ -94,13 +94,29 @@ class TestToolSearchAndMenuLocator(unittest.TestCase):
 
     def test_clicking_search_result_locates_menu_without_launching(self):
         bar = self.window.tool_search_bar
-        self.assertIs(self.window.menuBar().cornerWidget(Qt.Corner.TopRightCorner), bar)
+        header = self.window.tool_search_header
+        menubar = self.window.menuBar()
+        self.assertIsNone(menubar.cornerWidget(Qt.Corner.TopRightCorner))
+        self.assertTrue(header.isVisible())
+        self.assertTrue(bar.isVisible())
+        self.assertLess(
+            header.mapTo(self.window, header.rect().topLeft()).y(),
+            menubar.mapTo(self.window, menubar.rect().topLeft()).y(),
+        )
+        win_center_x = self.window.rect().center().x()
+        bar_center_x = bar.mapTo(self.window, bar.rect().center()).x()
+        self.assertLessEqual(abs(bar_center_x - win_center_x), 4)
+        self.assertTrue(bar.shortcut_badge.isVisible())
 
         bar.focus_search()
         bar.query_edit.setText("histgoram")
         self.app.processEvents()
+        self.assertFalse(bar.shortcut_badge.isVisible())
         self.assertTrue(bar.popup.isVisible())
         self.assertGreaterEqual(bar.popup.results_list.count(), 1)
+        popup_center_x = bar.popup.geometry().center().x()
+        bar_global_center_x = bar.mapToGlobal(bar.rect().center()).x()
+        self.assertLessEqual(abs(popup_center_x - bar_global_center_x), 6)
 
         first_item = bar.popup.results_list.item(0)
         entry = first_item.data(Qt.ItemDataRole.UserRole)
@@ -160,6 +176,13 @@ class TestToolSearchAndMenuLocator(unittest.TestCase):
             self.assertEqual(triggered, [entry.title])
 
     def test_theme_mode_switch_and_freeze_panes(self):
+        self.window.resize(1440, 800)
+        self.app.processEvents()
+        bar = self.window.tool_search_bar
+        win_center_x = self.window.rect().center().x()
+        bar_center_x = bar.mapTo(self.window, bar.rect().center()).x()
+        self.assertLessEqual(abs(bar_center_x - win_center_x), 4)
+
         self.window.set_dark_mode(True)
         self.app.processEvents()
         self.window.set_dark_mode(False)
@@ -167,10 +190,9 @@ class TestToolSearchAndMenuLocator(unittest.TestCase):
 
         self.window.set_ui_mode("jmp")
         self.app.processEvents()
-        self.assertIs(
-            self.window.menuBar().cornerWidget(Qt.Corner.TopRightCorner),
-            self.window.tool_search_bar,
-        )
+        self.assertIsNone(self.window.menuBar().cornerWidget(Qt.Corner.TopRightCorner))
+        self.assertTrue(self.window.tool_search_header.isVisible())
+        self.assertTrue(bar.isVisible())
         self.window.set_ui_mode("minitab")
         self.app.processEvents()
 

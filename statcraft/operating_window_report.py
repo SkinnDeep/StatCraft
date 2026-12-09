@@ -116,25 +116,55 @@ def _operating_window_sections(result):
         def setting(candidate):
             return ', '.join(f"{name}={_display(value)}" for name, value in candidate['factors'].items())
 
+        changes = scenario.get('changes')
+        rows = []
+        if isinstance(changes, list) and changes:
+            for ch in changes:
+                if ch.get('kind') == 'drift':
+                    rows.append([f"{ch['name']} drift (±)", ch['baseline'], ch['scenario'], 'Varied'])
+                elif ch.get('kind') == 'spec':
+                    rows.append([
+                        f"{ch['name']} spec limits",
+                        _bounds_str(ch.get('baseline_lower'), ch.get('baseline_upper')),
+                        _bounds_str(ch.get('scenario_lower'), ch.get('scenario_upper')),
+                        'Varied',
+                    ])
+            if scenario.get('scenario_label'):
+                section_title = f"Sensitivity: {scenario['scenario_label']}"
+            elif len(changes) == 1 and changes[0].get('kind') == 'drift':
+                section_title = f"Sensitivity to {changes[0]['name']} drift"
+            elif len(changes) == 1 and changes[0].get('kind') == 'spec':
+                section_title = f"Sensitivity to {changes[0]['name']} specification"
+            else:
+                section_title = f"Sensitivity Comparison ({len(changes)} assumptions)"
+        else:
+            section_title = f"Sensitivity to {scenario['factor']} drift"
+            rows.append(['Drift tolerance (±)', scenario['baseline_drift'], scenario['scenario_drift'], 'Varied'])
+
+        base_margin = float(baseline.get('min_drift_std_margin', 0.0))
+        fixed_margin = float(fixed.get('min_drift_std_margin', 0.0))
+        rows.extend([
+            ['In-hull feasible points (% of grid)', scenario['baseline_window'], ws['drift_feasible_pct'],
+             f"{ws['drift_feasible_pct'] - scenario['baseline_window']:+.2f} pp"],
+            ['Operating window', 'Empty' if scenario['baseline_empty'] else 'Available',
+             'Empty' if result['empty_window'] else 'Available',
+             'Changed' if scenario['baseline_empty'] != result['empty_window'] else 'Unchanged'],
+            ['Original setting under drift', decision(baseline), decision(fixed),
+             'Changed' if decision(baseline) != decision(fixed) else 'Unchanged'],
+            ['Original setting min drift margin', round(base_margin, 4), round(fixed_margin, 4),
+             f"{fixed_margin - base_margin:+.4f}"],
+            ['Limiting response at original setting', baseline['limiting_response'], fixed['limiting_response'],
+             'Changed' if baseline['limiting_response'] != fixed['limiting_response'] else 'Unchanged'],
+            ['Best setting on grid', setting(baseline), setting(recommendation),
+             'Changed' if baseline['factors'] != recommendation['factors'] else 'Unchanged'],
+            ['Best setting under drift', decision(baseline), decision(recommendation),
+             'Changed' if decision(baseline) != decision(recommendation) else 'Unchanged'],
+        ])
+
         tables.insert(0, (
-            f"Sensitivity to {scenario['factor']} drift",
+            section_title,
             ['Decision or measure', 'Baseline', 'Scenario', 'Change'],
-            [
-                ['Drift tolerance (±)', scenario['baseline_drift'], scenario['scenario_drift'], 'Varied'],
-                ['In-hull feasible points (% of grid)', scenario['baseline_window'], ws['drift_feasible_pct'],
-                 f"{ws['drift_feasible_pct'] - scenario['baseline_window']:+.2f} pp"],
-                ['Operating window', 'Empty' if scenario['baseline_empty'] else 'Available',
-                 'Empty' if result['empty_window'] else 'Available',
-                 'Changed' if scenario['baseline_empty'] != result['empty_window'] else 'Unchanged'],
-                ['Original setting under drift', decision(baseline), decision(fixed),
-                 'Changed' if decision(baseline) != decision(fixed) else 'Unchanged'],
-                ['Limiting response at original setting', baseline['limiting_response'], fixed['limiting_response'],
-                 'Changed' if baseline['limiting_response'] != fixed['limiting_response'] else 'Unchanged'],
-                ['Best setting on grid', setting(baseline), setting(recommendation),
-                 'Changed' if baseline['factors'] != recommendation['factors'] else 'Unchanged'],
-                ['Best setting under drift', decision(baseline), decision(recommendation),
-                 'Changed' if decision(baseline) != decision(recommendation) else 'Unchanged'],
-            ],
+            rows,
         ))
     return tables
 

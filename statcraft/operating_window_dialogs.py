@@ -13,11 +13,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
+from .dialog_theme import AutoErrorLabel, clamp_dialog_to_screen, dialog_stylesheet, is_dark_active
 from .model_plots import discover_models
 from .optimizer import _merge_predictors
 from .operating_window import operating_window_settings
@@ -313,48 +315,164 @@ class OperatingWindowDialog(QDialog):
 
 
 class OperatingWindowSensitivityDialog(QDialog):
+    """Branch an intact 3D Operating Window by varying factor drifts and/or response limits."""
+
     def __init__(self, window, baseline):
         super().__init__(window)
         self.window = window
         self.baseline = baseline
         self.entry = None
         self.setWindowTitle('Operating Window Sensitivity')
-        self.setMinimumWidth(420)
+        self.setSizeGripEnabled(True)
+        self.setStyleSheet(dialog_stylesheet(is_dark_active(window)))
+
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        subtitle = QLabel('Vary one or more factor drift tolerances or specification bounds to test decision robustness.')
+        subtitle.setObjectName('secondary')
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        # Hidden backward-compatible combo synced with row 0..N of drift_table
         self.factor = QComboBox(self)
-        self.drift = QLineEdit(self)
-        self.baseline_drift = QLabel(self)
-        for predictor in baseline['result']['predictors']:
-            if predictor['role'] != 'factor':
-                self.factor.addItem(predictor['name'], predictor)
-        form.addRow('Factor:', self.factor)
-        form.addRow('Baseline drift (±):', self.baseline_drift)
-        form.addRow('Scenario drift (±):', self.drift)
-        layout.addLayout(form)
-        self.error = QLabel(self)
-        self.error.setWordWrap(True)
+        self.factor.hide()
+        self._numeric_predictors = [
+            p for p in baseline['result']['predictors'] if p['role'] != 'factor'
+        ]
+        self._drift_edits = {}
+        for predictor in self._numeric_predictors:
+            self.factor.addItem(predictor['name'], predictor)
+
+        drift_box = QGroupBox('Factor Drift Tolerances (±)')
+        drift_lay = QVBoxLayout(drift_box)
+        self.drift_table = QTableWidget(len(self._numeric_predictors), 3, self)
+        self.drift_table.setHorizontalHeaderLabels(['Factor', 'Baseline (±)', 'Scenario (±)'])
+        self.drift_table.verticalHeader().setVisible(False)
+        self.drift_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for row, predictor in enumerate(self._numeric_predictors):
+            name_item = QTableWidgetItem(predictor['name'])
+            name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            base_val = _fmt_num(predictor['drift_delta'])
+            base_item = QTableWidgetItem(base_val)
+            base_item.setFlags(base_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.drift_table.setItem(row, 0, name_item)
+            self.drift_table.setItem(row, 1, base_item)
+
+            edit = QLineEdit(base_val, self)
+            self.drift_table.setCellWidget(row, 2, edit)
+            self._drift_edits[predictor['index']] = edit
+        self.drift_table.setMaximumHeight(min(180, max(76, 32 + 30 * len(self._numeric_predictors))))
+        drift_lay.addWidget(self.drift_table)
+        layout.addWidget(drift_box)
+
+        self._responses = list(baseline['result'].get('responses', []))
+        self._spec_edits = {}
+        spec_box = QGroupBox('Response Specification Limits')
+        spec_lay = QVBoxLayout(spec_box)
+        self.spec_table = QTableWidget(len(self._responses), 4, self)
+        self.spec_table.setHorizontalHeaderLabels(['Response', 'Baseline Spec', 'Scenario Lower', 'Scenario Upper'])
+        self.spec_table.verticalHeader().setVisible(False)
+        self.spec_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for row, resp in enumerate(self._responses):
+            r_name = resp.get('response_name', f'Response {row + 1}')
+            lo_str = _fmt_num(resp.get('lower'))
+            hi_str = _fmt_num(resp.get('upper'))
+            if lo_str and hi_str:
+                base_desc = f'[{lo_str}, {hi_str}]'
+            elif lo_str:
+                base_desc = f'>= {lo_str}'
+            elif hi_str:
+                base_desc = f'<= {hi_str}'
+            else:
+                base_desc = '*'
+            n_item = QTableWidgetItem(r_name)
+            n_item.setFlags(n_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            b_item = QTableWidgetItem(base_desc)
+            b_item.setFlags(b_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.spec_table.setItem(row, 0, n_item)
+            self.spec_table.setItem(row, 1, b_item)
+
+            lo_edit = QLineEdit(lo_str, self)
+            lo_edit.setPlaceholderText('(unbounded)')
+            hi_edit = QLineEdit(hi_str, self)
+            hi_edit.setPlaceholderText('(unbounded)')
+            self.spec_table.setCellWidget(row, 2, lo_edit)
+            self.spec_table.setCellWidget(row, 3, hi_edit)
+            self._spec_edits[resp.get('response_index', row)] = (lo_edit, hi_edit)
+        self.spec_table.setMaximumHeight(min(180, max(76, 32 + 30 * len(self._responses))))
+        spec_lay.addWidget(self.spec_table)
+        layout.addWidget(spec_box)
+
+        meta_row = QHBoxLayout()
+        meta_row.addWidget(QLabel('Scenario label (optional):'))
+        self.label_edit = QLineEdit(self)
+        self.label_edit.setPlaceholderText('e.g. Tighter Yield Spec + High Temp Drift')
+        meta_row.addWidget(self.label_edit, 1)
+        self.reset_btn = QPushButton('Reset to Baseline', self)
+        self.reset_btn.setAutoDefault(False)
+        self.reset_btn.clicked.connect(self.reset_to_baseline)
+        meta_row.addWidget(self.reset_btn)
+        layout.addLayout(meta_row)
+
+        self.error = AutoErrorLabel(self)
         layout.addWidget(self.error)
         _footer(self, layout, self.validate)
+
+        # Compatibility aliases for single-factor programmatic access
+        self.baseline_drift = QLabel(self)
+        self.baseline_drift.hide()
+        self.drift = (
+            self._drift_edits[self._numeric_predictors[0]['index']]
+            if self._numeric_predictors else QLineEdit(self)
+        )
         self.factor.currentIndexChanged.connect(self._update_drift)
         self._update_drift()
+        clamp_dialog_to_screen(self, 640, 480, min_w=520, min_h=380)
 
     def _update_drift(self):
         factor = self.factor.currentData()
         if factor is not None:
-            value = str(factor['drift_delta'])
+            value = _fmt_num(factor['drift_delta'])
             self.baseline_drift.setText(value)
-            self.drift.setText(value)
+            if factor['index'] in self._drift_edits:
+                self.drift = self._drift_edits[factor['index']]
+
+    def reset_to_baseline(self):
+        for predictor in self._numeric_predictors:
+            self._drift_edits[predictor['index']].setText(_fmt_num(predictor['drift_delta']))
+        for row, resp in enumerate(self._responses):
+            lo_edit, hi_edit = self._spec_edits[resp.get('response_index', row)]
+            lo_edit.setText(_fmt_num(resp.get('lower')))
+            hi_edit.setText(_fmt_num(resp.get('upper')))
+        self.label_edit.clear()
+        self.error.clear()
 
     def validate(self):
         try:
-            factor = self.factor.currentData()
-            if factor is None:
-                raise ValueError('The baseline has no numeric factor to vary.')
-            drift = _parse_optional_float(self.drift.text())
-            if drift is None:
-                raise ValueError('Enter a scenario drift tolerance.')
-            self.entry = self.window.presenter.operating_window_sensitivity(self.baseline, factor['index'], drift)
+            if not self._numeric_predictors and not self._responses:
+                raise ValueError('The baseline has no numeric factor or response specification to vary.')
+            drift_overrides = {}
+            for predictor in self._numeric_predictors:
+                idx = predictor['index']
+                val = _parse_optional_float(self._drift_edits[idx].text())
+                if val is None:
+                    raise ValueError(f"Enter a drift tolerance for '{predictor['name']}'.")
+                drift_overrides[idx] = val
+
+            spec_overrides = {}
+            for row, resp in enumerate(self._responses):
+                r_key = resp.get('response_index', row)
+                lo_edit, hi_edit = self._spec_edits[r_key]
+                spec_overrides[r_key] = {
+                    'lower': _parse_optional_float(lo_edit.text()),
+                    'upper': _parse_optional_float(hi_edit.text()),
+                }
+
+            self.entry = self.window.presenter.operating_window_sensitivity(
+                self.baseline,
+                drift_overrides=drift_overrides,
+                spec_overrides=spec_overrides,
+                scenario_name=self.label_edit.text(),
+            )
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
             self.error.setText(str(exc))
             return

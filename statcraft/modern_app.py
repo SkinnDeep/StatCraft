@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QAbstractItemView, QComboBox, QToolBar, QStyle,
     QTabWidget, QScrollArea, QPlainTextEdit, QTextEdit, QTextBrowser, QDialog, QDialogButtonBox,
     QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-    QMessageBox, QFileDialog, QInputDialog, QCheckBox, QTabBar, QMenu,
+    QMessageBox, QFileDialog, QInputDialog, QCheckBox, QTabBar, QMenu, QMenuBar,
     QToolButton, QSlider, QRadioButton, QGroupBox, QGridLayout, QFrame,QTableWidgetSelectionRange,
     QStackedWidget, QSizePolicy, QColorDialog,
 )
@@ -2168,17 +2168,42 @@ class ModernWindow(QMainWindow):
         self._action(help_menu, "Check for &Updates…", self.check_for_updates_dialog, None, "update", False)
         self._action(help_menu, "About StatCraft", self.about, None, "info")
 
+    def menuBar(self) -> QMenuBar:
+        bar = getattr(self, "_main_menu_bar", None)
+        if bar is not None:
+            return bar
+        return super().menuBar()
+
         # Toolbar: Exact 21-button StatCraft layout (`RT_TOOLBAR 8445` + `RT_TOOLBAR 9915`)
     def _create_actions(self):
-        bar = self.menuBar()
-        self._populate_minitab_menubar(bar)
-        from .command_palette import MenuPathLocator, ToolSearchBar
+        self._top_chrome = QWidget(self)
+        self._top_chrome.setObjectName("topChrome")
+        chrome_layout = QVBoxLayout(self._top_chrome)
+        chrome_layout.setContentsMargins(0, 0, 0, 0)
+        chrome_layout.setSpacing(0)
+
+        bar = QMenuBar(self._top_chrome)
+        bar.setNativeMenuBar(False)
+        self._main_menu_bar = bar
+
+        from .command_palette import MenuPathLocator, ToolSearchHeaderBar
         is_dark_bar = bool(getattr(self, "_dark_mode", False))
         self.menu_locator = MenuPathLocator(self, bar, dark_mode=is_dark_bar)
-        self.tool_search_bar = ToolSearchBar(
-            self, bar, self.menu_locator, icon=tool_icon("find"), dark_mode=is_dark_bar
+        self.tool_search_header = ToolSearchHeaderBar(
+            self,
+            bar,
+            self.menu_locator,
+            app_icon=self.windowIcon(),
+            icon=tool_icon("find"),
+            dark_mode=is_dark_bar,
         )
-        bar.setCornerWidget(self.tool_search_bar, Qt.Corner.TopRightCorner)
+        self.tool_search_bar = self.tool_search_header.search_bar
+
+        chrome_layout.addWidget(self.tool_search_header)
+        chrome_layout.addWidget(bar)
+        self.setMenuWidget(self._top_chrome)
+
+        self._populate_minitab_menubar(bar)
 
         self.cancel_action = QAction(tool_icon("cancel"), "Cancel", self)
         self.cancel_action.setToolTip("Cancel active edit / operation")
@@ -2382,8 +2407,6 @@ class ModernWindow(QMainWindow):
         if hasattr(self, "tool_search_bar"):
             self.tool_search_bar.hide_popup()
             self.tool_search_bar.invalidate_cache()
-            if bar.cornerWidget(Qt.Corner.TopRightCorner) is not self.tool_search_bar:
-                bar.setCornerWidget(self.tool_search_bar, Qt.Corner.TopRightCorner)
 
         is_dark = getattr(self, "_dark_mode", False)
         if hasattr(self, "_update_mode_button_styles"):
@@ -2466,7 +2489,9 @@ class ModernWindow(QMainWindow):
             self.graph_options_pane.set_dark_mode(is_dark)
         if hasattr(self, "menu_locator") and self.menu_locator is not None:
             self.menu_locator.apply_theme(is_dark)
-        if hasattr(self, "tool_search_bar") and self.tool_search_bar is not None:
+        if hasattr(self, "tool_search_header") and self.tool_search_header is not None:
+            self.tool_search_header.apply_theme(is_dark)
+        elif hasattr(self, "tool_search_bar") and self.tool_search_bar is not None:
             self.tool_search_bar.apply_theme(is_dark)
         if getattr(self, "selected_entry", None) is not None and not getattr(self, "_refreshing", False):
             self.show_result(self.selected_entry)
@@ -5348,7 +5373,11 @@ class ModernWindow(QMainWindow):
         self._last_dialog_action = self.analyze_factorial
         from .doe_dialogs import AnalyzeFactorialDialog
         dialog = AnalyzeFactorialDialog(self, self.presenter.worksheet)
-        if dialog.exec() == QDialog.DialogCode.Accepted: self._call(lambda: self.presenter.analyze_factorial(**dialog.parameters), result=True)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            entry = self._call(lambda: self.presenter.analyze_factorial(**dialog.parameters), result=True)
+            if entry is not None and isinstance(dialog.parameters.get("storage"), dict) and any(dialog.parameters["storage"].values()):
+                self.refresh()
+                self.show_result(entry)
 
     def analyze_split_plot(self):
         self._commit_editor()

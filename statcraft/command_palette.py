@@ -6,8 +6,8 @@ from difflib import SequenceMatcher
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFont, QIcon
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -19,10 +19,29 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMenuBar,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
+
+
+def _search_icon_pixmap(color_hex: str, size: int = 15) -> QPixmap:
+    """Render a crisp vector magnifying-glass icon tinted to ``color_hex``."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color_hex))
+    scale = size / 15.0
+    pen.setWidthF(max(1.2, 1.65 * scale))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.drawEllipse(QRectF(2.0 * scale, 2.0 * scale, 8.2 * scale, 8.2 * scale))
+    p.drawLine(QPointF(9.1 * scale, 9.1 * scale), QPointF(12.8 * scale, 12.8 * scale))
+    p.end()
+    return pm
 
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -437,14 +456,14 @@ class MenuLocationCallout(QFrame):
         border_w = "2px" if self._pulse_active else "1.5px"
         if self._dark_mode:
             self.setStyleSheet(
-                f"QFrame#menuLocationCallout {{ background-color: #18181b; border: {border_w} solid {pulse_border}; border-radius: 7px; }}"
+                f"QFrame#menuLocationCallout {{ background-color: #18181b; border: {border_w} solid {pulse_border}; border-radius: 10px; }}"
                 f"QLabel#menuCalloutArrow {{ color: {accent}; font-weight: 800; font-size: 11pt; }}"
                 "QLabel#menuCalloutPath { color: #f4f4f5; font-weight: 700; font-size: 9pt; }"
                 "QLabel#menuCalloutHint { color: #a1a1aa; font-size: 8pt; }"
             )
         else:
             self.setStyleSheet(
-                f"QFrame#menuLocationCallout {{ background-color: #ffffff; border: {border_w} solid {pulse_border}; border-radius: 7px; }}"
+                f"QFrame#menuLocationCallout {{ background-color: #ffffff; border: {border_w} solid {pulse_border}; border-radius: 10px; }}"
                 f"QLabel#menuCalloutArrow {{ color: {accent}; font-weight: 800; font-size: 11pt; }}"
                 "QLabel#menuCalloutPath { color: #0f172a; font-weight: 700; font-size: 9pt; }"
                 "QLabel#menuCalloutHint { color: #475569; font-size: 8pt; }"
@@ -605,12 +624,12 @@ class _ToolResultRow(QWidget):
         enabled = entry.action.isEnabled()
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(8, 5, 8, 5)
-        outer.setSpacing(8)
+        outer.setContentsMargins(10, 6, 10, 6)
+        outer.setSpacing(10)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(1)
+        text_col.setSpacing(2)
 
         title_lbl = QLabel(entry.title + ("" if enabled else "  (unavailable)"))
         title_font = QFont(title_lbl.font())
@@ -631,6 +650,7 @@ class _ToolResultRow(QWidget):
         text_col.addWidget(title_lbl)
 
         crumb_lbl = QLabel(entry.breadcrumb)
+        crumb_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         crumb_lbl.setStyleSheet(
             "color: #a1a1aa; font-size: 8pt; background: transparent;"
             if dark_mode
@@ -646,10 +666,10 @@ class _ToolResultRow(QWidget):
             open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             open_btn.setStyleSheet(
-                "QToolButton { border: 1px solid #3f3f46; border-radius: 4px; padding: 2px 7px; font-size: 8pt; color: #e4e4e7; background: #27272a; }"
+                "QToolButton { border: 1px solid #3f3f46; border-radius: 6px; padding: 3px 9px; font-size: 8pt; font-weight: 600; color: #e4e4e7; background: #27272a; }"
                 "QToolButton:hover { background: #0284c7; border-color: #0284c7; color: #ffffff; }"
                 if dark_mode
-                else "QToolButton { border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px 7px; font-size: 8pt; color: #334155; background: #f8fafc; }"
+                else "QToolButton { border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 9px; font-size: 8pt; font-weight: 600; color: #334155; background: #f8fafc; }"
                 "QToolButton:hover { background: #0284c7; border-color: #0284c7; color: #ffffff; }"
             )
             open_btn.clicked.connect(lambda _checked=False, e=entry: self.launch_requested.emit(e))
@@ -671,12 +691,13 @@ class ToolSearchPopup(QFrame):
         self._entries: List[MenuToolEntry] = []
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
         self.results_list = QListWidget(self)
         self.results_list.setObjectName("toolSearchResults")
         self.results_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.results_list.setMinimumWidth(0)
         self.results_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.results_list.itemClicked.connect(self._on_item_clicked)
         self.results_list.itemActivated.connect(self._on_item_clicked)
@@ -684,26 +705,27 @@ class ToolSearchPopup(QFrame):
 
         self.hint_label = QLabel("Click or Enter to locate in menu  ·  Ctrl+Enter or Open to launch  ·  Esc to close")
         self.hint_label.setObjectName("toolSearchHint")
+        self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
 
-        self.resize(420, 340)
+        self.resize(500, 360)
         self.apply_theme(self._dark_mode)
 
     def apply_theme(self, dark_mode: bool) -> None:
         self._dark_mode = bool(dark_mode)
         if dark_mode:
             self.setStyleSheet(
-                "QFrame#toolSearchPopup { background-color: #18181b; border: 1.5px solid #38bdf8; border-radius: 8px; }"
-                "QListWidget#toolSearchResults { background-color: #1f1f23; border: 1px solid #3f3f46; border-radius: 6px; outline: none; }"
-                "QListWidget#toolSearchResults::item { border-bottom: 1px solid #27272a; border-radius: 4px; }"
+                "QFrame#toolSearchPopup { background-color: #18181b; border: 1px solid #3f3f46; border-radius: 12px; }"
+                "QListWidget#toolSearchResults { background-color: #1f1f23; border: 1px solid #27272a; border-radius: 8px; outline: none; padding: 2px; }"
+                "QListWidget#toolSearchResults::item { border-bottom: 1px solid #27272a; border-radius: 6px; }"
                 "QListWidget#toolSearchResults::item:selected { background-color: #0c4a6e; }"
                 "QLabel#toolSearchHint { color: #a1a1aa; font-size: 7.5pt; padding: 2px 4px; }"
             )
         else:
             self.setStyleSheet(
-                "QFrame#toolSearchPopup { background-color: #ffffff; border: 1.5px solid #0284c7; border-radius: 8px; }"
-                "QListWidget#toolSearchResults { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; outline: none; }"
-                "QListWidget#toolSearchResults::item { border-bottom: 1px solid #f1f5f9; border-radius: 4px; }"
+                "QFrame#toolSearchPopup { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; }"
+                "QListWidget#toolSearchResults { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; outline: none; padding: 2px; }"
+                "QListWidget#toolSearchResults::item { border-bottom: 1px solid #f1f5f9; border-radius: 6px; }"
                 "QListWidget#toolSearchResults::item:selected { background-color: #e0f2fe; }"
                 "QLabel#toolSearchHint { color: #64748b; font-size: 7.5pt; padding: 2px 4px; }"
             )
@@ -722,7 +744,7 @@ class ToolSearchPopup(QFrame):
             item.setData(Qt.ItemDataRole.UserRole, entry)
             row = _ToolResultRow(entry, dark_mode=self._dark_mode, parent=self.results_list)
             row.launch_requested.connect(self.entry_launch_requested.emit)
-            item.setSizeHint(QSize(380, max(44, row.sizeHint().height())))
+            item.setSizeHint(QSize(460, max(46, row.sizeHint().height())))
             self.results_list.addItem(item)
             self.results_list.setItemWidget(item, row)
         self.results_list.setCurrentRow(0)
@@ -752,7 +774,7 @@ class ToolSearchPopup(QFrame):
 
 
 class ToolSearchBar(QWidget):
-    """Minitab-web-style compact search input docked in the top-right menu bar."""
+    """Modern pill-shaped top search input driving real-time menu location."""
 
     def __init__(
         self,
@@ -768,37 +790,54 @@ class ToolSearchBar(QWidget):
         self.menu_bar = menu_bar
         self.locator = locator
         self._dark_mode = bool(dark_mode)
+        self._focused = False
         self._cached_tools: Optional[List[MenuToolEntry]] = None
         self.setObjectName("toolSearchBar")
-        self.setFixedHeight(26)
-        self.setMinimumWidth(200)
-        self.setMaximumWidth(250)
+        self.setFixedHeight(28)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(460)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 1, 6, 1)
-        layout.setSpacing(4)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        self.icon_label = QLabel(self)
+        self.pill = QFrame(self)
+        self.pill.setObjectName("toolSearchPill")
+        self.pill.setProperty("focused", False)
+        outer.addWidget(self.pill)
+
+        layout = QHBoxLayout(self.pill)
+        layout.setContentsMargins(12, 0, 8, 0)
+        layout.setSpacing(8)
+
+        self.icon_label = QLabel(self.pill)
         self.icon_label.setObjectName("toolSearchIcon")
-        if icon is not None and not icon.isNull():
-            self.icon_label.setPixmap(icon.pixmap(14, 14))
-        else:
-            self.icon_label.setText("🔍")
+        self.icon_label.setFixedSize(15, 15)
         layout.addWidget(self.icon_label)
 
-        self.query_edit = QLineEdit(self)
+        self.query_edit = QLineEdit(self.pill)
         self.query_edit.setObjectName("toolSearchInput")
-        self.query_edit.setPlaceholderText("Search tools… (Ctrl+K)")
+        self.query_edit.setFrame(False)
+        self.query_edit.setPlaceholderText("Search StatCraft tools, analyses, graphs…")
         self.query_edit.setClearButtonEnabled(True)
         self.query_edit.textChanged.connect(self._on_text_changed)
         self.query_edit.installEventFilter(self)
         layout.addWidget(self.query_edit, 1)
+
+        self.shortcut_badge = QLabel("Ctrl+K", self.pill)
+        self.shortcut_badge.setObjectName("toolSearchShortcut")
+        self.shortcut_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.shortcut_badge)
 
         self.popup = ToolSearchPopup(parent, dark_mode=self._dark_mode)
         self.popup.entry_locate_requested.connect(self.locate_entry)
         self.popup.entry_launch_requested.connect(self.launch_entry)
 
         self.apply_theme(self._dark_mode)
+
+    def sizeHint(self) -> QSize:
+        return QSize(440, 28)
 
     def invalidate_cache(self) -> None:
         self._cached_tools = None
@@ -808,23 +847,45 @@ class ToolSearchBar(QWidget):
             self._cached_tools = collect_menu_tools(self.menu_bar)
         return self._cached_tools
 
+    def _refresh_search_icon(self) -> None:
+        if self._dark_mode:
+            color = "#38bdf8" if self._focused else "#94a3b8"
+        else:
+            color = "#0284c7" if self._focused else "#64748b"
+        self.icon_label.setPixmap(_search_icon_pixmap(color, 15))
+
+    def _set_focused_visual(self, focused: bool) -> None:
+        self._focused = bool(focused)
+        self.pill.setProperty("focused", self._focused)
+        self.pill.style().unpolish(self.pill)
+        self.pill.style().polish(self.pill)
+        self.pill.update()
+        self._refresh_search_icon()
+
     def apply_theme(self, dark_mode: bool) -> None:
         self._dark_mode = bool(dark_mode)
         self.popup.apply_theme(self._dark_mode)
         if dark_mode:
             self.setStyleSheet(
                 "QWidget#toolSearchBar { background: transparent; }"
-                "QLabel#toolSearchIcon { color: #a1a1aa; font-size: 9pt; background: transparent; }"
-                "QLineEdit#toolSearchInput { background-color: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 5px; padding: 1px 6px; font-size: 8.5pt; min-height: 20px; }"
-                "QLineEdit#toolSearchInput:focus { border: 1.5px solid #38bdf8; }"
+                "QFrame#toolSearchPill { background-color: #202024; border: 1px solid #3f3f46; border-radius: 14px; }"
+                "QFrame#toolSearchPill:hover { border-color: #52525b; }"
+                "QFrame#toolSearchPill[focused=\"true\"] { background-color: #18181b; border: 1.5px solid #38bdf8; }"
+                "QLabel#toolSearchIcon { background: transparent; }"
+                "QLineEdit#toolSearchInput { background: transparent; color: #f4f4f5; border: none; padding: 1px 0px; font-size: 9pt; selection-background-color: #0284c7; }"
+                "QLabel#toolSearchShortcut { background-color: #27272a; color: #a1a1aa; border: 1px solid #3f3f46; border-radius: 5px; padding: 1px 6px; font-size: 7.5pt; font-weight: 600; }"
             )
         else:
             self.setStyleSheet(
                 "QWidget#toolSearchBar { background: transparent; }"
-                "QLabel#toolSearchIcon { color: #64748b; font-size: 9pt; background: transparent; }"
-                "QLineEdit#toolSearchInput { background-color: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 5px; padding: 1px 6px; font-size: 8.5pt; min-height: 20px; }"
-                "QLineEdit#toolSearchInput:focus { border: 1.5px solid #0284c7; }"
+                "QFrame#toolSearchPill { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 14px; }"
+                "QFrame#toolSearchPill:hover { border-color: #94a3b8; }"
+                "QFrame#toolSearchPill[focused=\"true\"] { background-color: #ffffff; border: 1.5px solid #0284c7; }"
+                "QLabel#toolSearchIcon { background: transparent; }"
+                "QLineEdit#toolSearchInput { background: transparent; color: #0f172a; border: none; padding: 1px 0px; font-size: 9pt; selection-background-color: #bae6fd; }"
+                "QLabel#toolSearchShortcut { background-color: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; border-radius: 5px; padding: 1px 6px; font-size: 7.5pt; font-weight: 600; }"
             )
+        self._refresh_search_icon()
 
     def focus_search(self) -> None:
         self.locator.clear()
@@ -837,14 +898,18 @@ class ToolSearchBar(QWidget):
         self.popup.hide()
 
     def _position_popup(self) -> None:
-        pw = max(self.popup.width(), 420)
-        ph = min(360, max(120, self.popup.sizeHint().height()))
-        anchor = self.mapToGlobal(QPoint(self.width() - pw, self.height() + 2))
-        avail = MenuPathLocator._available_geometry(anchor)
+        pw = max(self.width() + 60, 500)
+        ph = min(380, max(130, self.popup.sizeHint().height()))
+        center_bottom = self.mapToGlobal(QPoint(self.width() // 2, self.height() + 6))
+        avail = MenuPathLocator._available_geometry(center_bottom)
+        if avail is not None:
+            pw = min(pw, max(320, avail.width() - 16))
+        anchor = QPoint(center_bottom.x() - pw // 2, center_bottom.y())
         if avail is not None:
             x = max(avail.left() + 4, min(anchor.x(), avail.right() - pw - 4))
             y = max(avail.top() + 4, min(anchor.y(), avail.bottom() - ph - 4))
             anchor = QPoint(x, y)
+        self.popup.setFixedWidth(pw)
         self.popup.resize(pw, ph)
         self.popup.move(anchor)
 
@@ -856,6 +921,7 @@ class ToolSearchBar(QWidget):
         self.popup.raise_()
 
     def _on_text_changed(self, text: str) -> None:
+        self.shortcut_badge.setVisible(not bool(text))
         if not text.strip() and not self.query_edit.hasFocus():
             self.hide_popup()
             return
@@ -880,9 +946,11 @@ class ToolSearchBar(QWidget):
         if obj is self.query_edit:
             etype = event.type()
             if etype == QEvent.Type.MouseButtonPress or etype == QEvent.Type.FocusIn:
+                self._set_focused_visual(True)
                 self.invalidate_cache()
                 self._update_popup(self.query_edit.text())
             elif etype == QEvent.Type.FocusOut:
+                self._set_focused_visual(False)
                 # Defer so clicking an item or Open button in ToolSearchPopup fires first.
                 QTimer.singleShot(120, self._hide_if_unfocused)
             elif etype == QEvent.Type.KeyPress:
@@ -918,6 +986,78 @@ class ToolSearchBar(QWidget):
     def _hide_if_unfocused(self) -> None:
         if not self.query_edit.hasFocus() and not self.popup.underMouse():
             self.hide_popup()
+
+
+class ToolSearchHeaderBar(QFrame):
+    """Full-width top header bar hosting a horizontally centered ``ToolSearchBar``."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        menu_bar: QMenuBar,
+        locator: MenuPathLocator,
+        *,
+        app_icon: Optional[QIcon] = None,
+        icon: Optional[QIcon] = None,
+        dark_mode: bool = False,
+    ):
+        super().__init__(parent)
+        self.setObjectName("toolSearchHeader")
+        self.setFixedHeight(34)
+        self._dark_mode = bool(dark_mode)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 3, 12, 3)
+        row.setSpacing(10)
+
+        left_slot = QWidget(self)
+        left_slot.setObjectName("toolSearchHeaderLeft")
+        left_slot.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        left_lay = QHBoxLayout(left_slot)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(6)
+        if app_icon is not None and not app_icon.isNull():
+            brand_icon = QLabel(left_slot)
+            brand_icon.setPixmap(app_icon.pixmap(16, 16))
+            brand_icon.setFixedSize(16, 16)
+            left_lay.addWidget(brand_icon)
+        self.brand_label = QLabel("StatCraft", left_slot)
+        self.brand_label.setObjectName("toolSearchBrand")
+        left_lay.addWidget(self.brand_label)
+        left_lay.addStretch(1)
+        row.addWidget(left_slot, 1)
+
+        self.search_bar = ToolSearchBar(
+            parent,
+            menu_bar,
+            locator,
+            icon=icon,
+            dark_mode=self._dark_mode,
+        )
+        row.addWidget(self.search_bar, 0, Qt.AlignmentFlag.AlignCenter)
+
+        right_slot = QWidget(self)
+        right_slot.setObjectName("toolSearchHeaderRight")
+        right_slot.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(right_slot, 1)
+
+        self.apply_theme(self._dark_mode)
+
+    def apply_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = bool(dark_mode)
+        if dark_mode:
+            self.setStyleSheet(
+                "QFrame#toolSearchHeader { background-color: #141417; border-bottom: 1px solid #27272a; }"
+                "QLabel#toolSearchBrand { color: #f4f4f5; font-weight: 700; font-size: 9.5pt; background: transparent; }"
+                "QWidget#toolSearchHeaderLeft, QWidget#toolSearchHeaderRight { background: transparent; }"
+            )
+        else:
+            self.setStyleSheet(
+                "QFrame#toolSearchHeader { background-color: #f1f5f9; border-bottom: 1px solid #e2e8f0; }"
+                "QLabel#toolSearchBrand { color: #0f172a; font-weight: 700; font-size: 9.5pt; background: transparent; }"
+                "QWidget#toolSearchHeaderLeft, QWidget#toolSearchHeaderRight { background: transparent; }"
+            )
+        self.search_bar.apply_theme(self._dark_mode)
 
 
 class CommandPaletteDialog(QDialog):

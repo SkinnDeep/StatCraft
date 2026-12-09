@@ -262,3 +262,95 @@ class FactorialIntegrationTests(unittest.TestCase):
             rerun = q.rerun_result(fit_entry)
             self.assertEqual(rerun['result']['include_blocks'], True)
 
+    def test_analyze_factorial_storage_dialog_alignment_and_mpx_roundtrip(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QPushButton
+        from statcraft.doe_dialogs import AnalyzeFactorialDialog
+        from statcraft.model import Column
+
+        app = QApplication.instance() or QApplication([])
+        p = Presenter()
+        self._factorial_fixture(p, replicates=2)
+        ws = p.worksheet
+        # Inject one missing response row to verify row-index alignment of stored columns.
+        missing_row = 2
+        ws.columns[6].values[missing_row] = None
+
+        dlg = AnalyzeFactorialDialog(None, ws)
+        self.addCleanup(dlg.deleteLater)
+        storage_btn = next(b for b in dlg.findChildren(QPushButton) if 'Storage' in b.text())
+        self.assertTrue(storage_btn.isEnabled())
+
+        # Child Cancel preserves default False flags.
+        with patch.object(QDialog, 'exec', return_value=QDialog.DialogCode.Rejected):
+            dlg.storage_options()
+        self.assertFalse(any(dlg.storage.values()))
+
+        # Accept all four diagnostic storage checkboxes.
+        def _accept_all(child_dlg):
+            for chk in child_dlg.findChildren(QCheckBox):
+                chk.setChecked(True)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(QDialog, 'exec', _accept_all):
+            dlg.storage_options()
+        self.assertTrue(all(dlg.storage.values()))
+
+        dlg.response.setText('C7')
+        dlg.validate()
+        self.assertEqual(dlg.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dlg.parameters['storage'], dlg.storage)
+
+        col_count_before = len(ws.columns)
+        entry = p.analyze_factorial(**dlg.parameters)
+        self.assertEqual(len(ws.columns), col_count_before + 4)
+        self.assertEqual(entry['result']['stored_columns'], ['FITS', 'RESI', 'SRES', 'HI'])
+
+        by_name = {c.name: c for c in ws.columns}
+        for name in ('FITS', 'RESI', 'SRES', 'HI'):
+            self.assertIn(name, by_name)
+            self.assertEqual(len(by_name[name].values), ws.row_count)
+            self.assertIsNone(by_name[name].values[missing_row])
+
+        for r in entry['result']['row_indices']:
+            y_val = ws.columns[6].values[r]
+            f_val = by_name['FITS'].values[r]
+            res_val = by_name['RESI'].values[r]
+            self.assertAlmostEqual(f_val + res_val, y_val, places=8)
+            self.assertIsNotNone(by_name['SRES'].values[r])
+            self.assertGreater(by_name['HI'].values[r], 0.0)
+
+        # Save to .mpx -> reopen -> rerun should not duplicate stored columns.
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            mpx_path = Path(folder) / 'factorial_storage.mpx'
+            p.save(mpx_path)
+            reloaded = Presenter()
+            reloaded.load(mpx_path)
+            saved_cols = [c.name for c in reloaded.worksheet.columns]
+            self.assertEqual(saved_cols[-4:], ['FITS', 'RESI', 'SRES', 'HI'])
+            saved_fit = next(e for e in reloaded.history if e.get('recipe', {}).get('action') == 'analyze_factorial')
+            reloaded.rerun_result(saved_fit)
+            self.assertEqual([c.name for c in reloaded.worksheet.columns], saved_cols)
+
+        # Also verify general full factorial storage path works cleanly.
+        gp = Presenter()
+        gp.create_doe_plan(
+            kind='general_factorial',
+            factors=[
+                {'name': 'Line', 'kind': 'text', 'levels': ['L1', 'L2', 'L3']},
+                {'name': 'Speed', 'kind': 'number', 'levels': [10, 20]},
+            ],
+            replicates=2,
+            seed=7,
+            randomize=False,
+        )
+        g_ws = gp.worksheet
+        g_y = [
+            12.0 + (2.0 if r[4] == 'L2' else (-1.0 if r[4] == 'L3' else 0.0)) + 0.3 * r[5] + (0.2 if r[0] % 2 else -0.2)
+            for r in (g_ws.row(i) for i in range(g_ws.row_count))
+        ]
+        g_ws.columns.append(Column('Yield', 'number', g_y))
+        gp.analyze_factorial(6, [4, 5], max_order=2, storage={'fits': True, 'residuals': True})
+        self.assertEqual([c.name for c in g_ws.columns[-2:]], ['FITS', 'RESI'])
+        app.processEvents()
+
