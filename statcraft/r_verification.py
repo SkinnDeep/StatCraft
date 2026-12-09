@@ -10,6 +10,8 @@ SUPPORTED = {
     'analyze_factorial',
     'analyze_factorial_terms',
     'multiple_regression',
+    'analyze_response_surface',
+    'twoway_anova',
     'imr_chart',
     'subgroup_control_chart',
     'attribute_control_chart',
@@ -20,6 +22,19 @@ SUPPORTED = {
     'one_sample_t',
     'paired_t',
 }
+
+
+def _is_twoway_balanced(result):
+    if not isinstance(result, dict) or result.get('analysis') != 'twoway_anova':
+        return False
+    cell_stats = result.get('cell_stats') or []
+    counts = {int(c.get('count', 0)) for row in cell_stats for c in row}
+    if len(counts) != 1:
+        return False
+    rep = next(iter(counts))
+    min_rep = 2 if result.get('fit_interaction') else 1
+    ms_err = result.get('ms_error')
+    return rep >= min_rep and ms_err is not None and math.isfinite(float(ms_err)) and float(ms_err) > 0
 
 
 def supports(entry):
@@ -33,7 +48,15 @@ def supports(entry):
     params = recipe.get('parameters', {})
     result = entry.get('result', {})
     if action == 'multiple_regression':
-        return not params.get('categorical_indices') and not params.get('model_terms')
+        return True
+    if action == 'analyze_response_surface':
+        return (
+            result.get('analysis') == 'response_surface'
+            and params.get('block_index') is None
+            and result.get('status') != 'exact_fit'
+        )
+    if action == 'twoway_anova':
+        return _is_twoway_balanced(result)
     if action == 'subgroup_control_chart':
         return params.get('chart_type', result.get('chart_type', 'xbar_r')) in ('xbar_r', 'xbar_s')
     if action == 'attribute_control_chart':
@@ -81,6 +104,8 @@ def tab_name(entry):
         'oneway_anova': 'Verify_OneWayANOVA.R',
         'one_sample_t': 'Verify_OneSampleT.R',
         'paired_t': 'Verify_PairedT.R',
+        'analyze_response_surface': 'Verify_RSM.R',
+        'twoway_anova': 'Verify_TwoWayANOVA.R',
     }.get(action, 'Verify_OLS.R')
 
 
@@ -123,11 +148,41 @@ def _build_ols_script(sheet, entry):
     rows = result['row_indices']
     response = sheet.columns[params['response_index']].numeric_values(True)
     if action == 'multiple_regression':
+        excl = sorted(int(r) for r in (params.get('exclude_rows') or result.get('excluded_rows') or []))
         if params.get('categorical_indices') or params.get('model_terms'):
-            raise ValueError('This R verification supports regression with continuous main effects.')
-        raw = [sheet.columns[index].numeric_values(True) for index in params['predictor_indices']]
-        columns = [[values[row] for row in rows] for values in raw]
-        metadata = {}
+            import copy
+            from .regression import build_general_regression_design
+            fit_sheet = sheet
+            if excl:
+                cols_copy = list(sheet.columns)
+                r_col = copy.copy(cols_copy[params['response_index']])
+                vals = list(r_col.values)
+                for r1 in excl:
+                    if 0 <= r1 - 1 < len(vals):
+                        vals[r1 - 1] = None
+                r_col.values = vals
+                cols_copy[params['response_index']] = r_col
+                fit_sheet = copy.copy(sheet)
+                fit_sheet.columns = cols_copy
+            built = build_general_regression_design(
+                fit_sheet,
+                params['response_index'],
+                continuous_indices=params.get('predictor_indices') or (),
+                categorical_indices=params.get('categorical_indices') or (),
+                terms=params.get('model_terms'),
+                categorical_coding=params.get('categorical_coding'),
+            )
+            columns = built['design_cols']
+            rows = built['complete_rows']
+            metadata = {
+                'categorical coding': result.get('categorical_coding_scheme'),
+                'model terms': params.get('model_terms'),
+                'excluded rows': excl,
+            }
+        else:
+            raw = [sheet.columns[index].numeric_values(True) for index in params['predictor_indices']]
+            columns = [[values[row] for row in rows] for values in raw]
+            metadata = {'excluded rows': excl} if excl else {}
     else:
         if result.get('include_blocks') and 'verification_block_columns' not in result:
             raise ValueError('Rerun this blocked factorial model to capture its original block coding.')
@@ -2062,14 +2117,251 @@ par(old)
 """
 
 
+def _extract_twoway_data(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    if not _is_twoway_balanced(result):
+        raise ValueError('Verification supports balanced Two-Way ANOVA designs with positive residual variance.')
+    r_idx = int(params['response_index'])
+    fa_idx = int(params['factor_a_index'])
+    fb_idx = int(params['factor_b_index'])
+    resp_col = sheet.columns[r_idx]
+    fa_col = sheet.columns[fa_idx]
+    fb_col = sheet.columns[fb_idx]
+    n_raw = min(len(resp_col.values), len(fa_col.values), len(fb_col.values))
+    rows = []
+    for r in range(n_raw):
+        yv = normalize_numeric(resp_col.values[r])
+        av = fa_col.values[r]
+        bv = fb_col.values[r]
+        if yv is None or av is None or bv is None:
+            continue
+        a_s = str(av).strip()
+        b_s = str(bv).strip()
+        if not a_s or not b_s:
+            continue
+        rows.append((r + 1, a_s, b_s, float(yv)))
+    return resp_col.name, fa_col.name, fb_col.name, result['levels_a'], result['levels_b'], rows
+
+
+def _build_rsm_script(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    if params.get('block_index') is not None:
+        raise ValueError('R verification supports unblocked Response Surface designs.')
+    if result.get('status') == 'exact_fit':
+        raise ValueError('Response Surface verification requires positive residual degrees of freedom and variance.')
+
+    resp_idx = int(params['response_index'])
+    factor_indices = list(params['factor_indices'])
+    codes = result['coding_information']
+    terms = result['terms']
+    rows = list(result['row_indices'])
+    resp_col = sheet.columns[resp_idx]
+    f_cols = [sheet.columns[i] for i in factor_indices]
+    y_vals = [float(normalize_numeric(resp_col.values[r])) for r in rows]
+
+    encoded = [
+        [(float(normalize_numeric(col.values[r])) - code['center']) / code['half_range'] for r in rows]
+        for col, code in zip(f_cols, codes)
+    ]
+    design_cols = []
+    for term in terms:
+        vec = [1.0] * len(rows)
+        for idx in term:
+            vec = [a * b for a, b in zip(vec, encoded[idx])]
+        design_cols.append(vec)
+
+    coefficients = result['coefficients']
+    if len(design_cols) + 1 != len(coefficients):
+        raise ValueError('Saved Response Surface terms do not match verification design matrix.')
+
+    cell_labels = [
+        '|'.join(repr(float(normalize_numeric(col.values[r]))) for col in f_cols)
+        for r in rows
+    ]
+
+    metrics = [(c['name'], c['estimate']) for c in coefficients]
+    actual_exprs = [f'unname(coef(fit))[{i + 1}L]' for i in range(len(coefficients))]
+
+    metrics.extend([
+        ('Residual SS', result['ss_error']),
+        ('Residual DF', result['df_error']),
+        ('Residual StDev (S)', result['residual_stdev']),
+        ('R-squared', result['r_squared']),
+        ('Adjusted R-squared', result['adjusted_r_squared']),
+        ('Model F-Value', result['f']),
+    ])
+    actual_exprs.extend([
+        'deviance(fit)',
+        'df.residual(fit)',
+        'summary(fit)$sigma',
+        'summary(fit)$r.squared',
+        'summary(fit)$adj.r.squared',
+        'unname(summary(fit)$fstatistic["value"])',
+    ])
+
+    lof = result.get('lack_of_fit') or {}
+    pe = result.get('pure_error') or {}
+    has_lof = (
+        (lof.get('df') or 0) > 0
+        and (pe.get('df') or 0) > 0
+        and (pe.get('ms') or 0) > 0
+        and lof.get('f') is not None
+    )
+    lof_code = ''
+    if has_lof:
+        lof_code = f"""cell_grp <- factor({_r_str_vector(cell_labels)})
+fit_full <- lm(y ~ cell_grp)
+pe_df <- df.residual(fit_full)
+pe_ss <- deviance(fit_full)
+lof_df <- df.residual(fit) - pe_df
+lof_ss <- deviance(fit) - pe_ss
+lof_f <- (lof_ss / lof_df) / (pe_ss / pe_df)
+lof_p <- pf(lof_f, lof_df, pe_df, lower.tail = FALSE)"""
+        metrics.extend([
+            ('Pure Error DF', pe['df']),
+            ('Pure Error SS', pe['ss']),
+            ('Lack-of-Fit DF', lof['df']),
+            ('Lack-of-Fit SS', lof['ss']),
+            ('Lack-of-Fit F', lof['f']),
+            ('Lack-of-Fit P', lof['p_value']),
+        ])
+        actual_exprs.extend(['pe_df', 'pe_ss', 'lof_df', 'lof_ss', 'lof_f', 'lof_p'])
+
+    design_vectors = ',\n  '.join(_vector(col) for col in design_cols)
+    term_names = [c['name'] for c in coefficients[1:]]
+
+    return f"""# Self-contained base-R verification for StatCraft Response Surface Regression
+# Requires base R only (no external CRAN packages).
+
+worksheet_row <- {_r_int_vector([r + 1 for r in rows])}
+y <- {_vector(y_vals)}
+x <- cbind(
+  {design_vectors}
+)
+colnames(x) <- paste0("Term", seq_len(ncol(x)))
+data <- data.frame(worksheet_row = worksheet_row, y = y, x)
+fit <- lm(reformulate(colnames(x), response = "y"), data = data, na.action = na.fail)
+print(summary(fit))
+{lof_code}
+
+cat("Runtime\\n")
+print(sessionInfo())
+
+cat("\\nStatCraft versus R (terms: {', '.join(term_names)})\\n")
+reference <- {_vector([m[1] for m in metrics])}
+actual <- c({', '.join(actual_exprs)})
+difference <- actual - reference
+limit <- 1e-7 + 1e-6 * abs(reference)
+matches <- is.finite(difference) & abs(difference) <= limit
+comparison <- data.frame(Metric = {_r_str_vector([m[0] for m in metrics])}, StatCraft = reference,
+                         R = actual, Difference = difference, WithinTolerance = matches)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+old <- par(mfrow = c(1, 2))
+plot(fit, which = c(1, 2))
+par(old)
+"""
+
+
+def _build_twoway_anova_script(sheet, entry):
+    result = entry['result']
+    resp_name, fa_name, fb_name, levels_a, levels_b, rows = _extract_twoway_data(sheet, entry)
+    fit_int = bool(result.get('fit_interaction', True))
+
+    fa_vals = [r[1] for r in rows]
+    fb_vals = [r[2] for r in rows]
+    y_vals = [r[3] for r in rows]
+    err_idx = 4 if fit_int else 3
+
+    metrics = [
+        (f'{fa_name} DF', result['df_a'], 'as.numeric(tbl[1L, "Df"])'),
+        (f'{fa_name} SS', result['ss_a'], 'as.numeric(tbl[1L, "Sum Sq"])'),
+        (f'{fa_name} MS', result['ms_a'], 'as.numeric(tbl[1L, "Mean Sq"])'),
+        (f'{fa_name} F', result['f_a'], 'as.numeric(tbl[1L, "F value"])'),
+        (f'{fa_name} P', result['p_a'], 'as.numeric(tbl[1L, "Pr(>F)"])'),
+        (f'{fb_name} DF', result['df_b'], 'as.numeric(tbl[2L, "Df"])'),
+        (f'{fb_name} SS', result['ss_b'], 'as.numeric(tbl[2L, "Sum Sq"])'),
+        (f'{fb_name} MS', result['ms_b'], 'as.numeric(tbl[2L, "Mean Sq"])'),
+        (f'{fb_name} F', result['f_b'], 'as.numeric(tbl[2L, "F value"])'),
+        (f'{fb_name} P', result['p_b'], 'as.numeric(tbl[2L, "Pr(>F)"])'),
+    ]
+    if fit_int and result.get('df_ab', 0) > 0:
+        metrics.extend([
+            ('Interaction DF', result['df_ab'], 'as.numeric(tbl[3L, "Df"])'),
+            ('Interaction SS', result['ss_ab'], 'as.numeric(tbl[3L, "Sum Sq"])'),
+            ('Interaction MS', result['ms_ab'], 'as.numeric(tbl[3L, "Mean Sq"])'),
+            ('Interaction F', result['f_ab'], 'as.numeric(tbl[3L, "F value"])'),
+            ('Interaction P', result['p_ab'], 'as.numeric(tbl[3L, "Pr(>F)"])'),
+        ])
+    metrics.extend([
+        ('Error DF', result['df_error'], f'as.numeric(tbl[{err_idx}L, "Df"])'),
+        ('Error SS', result['ss_error'], f'as.numeric(tbl[{err_idx}L, "Sum Sq"])'),
+        ('Error MS', result['ms_error'], f'as.numeric(tbl[{err_idx}L, "Mean Sq"])'),
+        ('Total DF', result['df_total'], 'df_total'),
+        ('Total SS', result['ss_total'], 'ss_total'),
+        ('S', result['s'], 's_val'),
+        ('R-squared', result['r_squared'], 'r_sq'),
+        ('Adjusted R-squared', result['adjusted_r_squared'], 'r_sq_adj'),
+    ])
+
+    formula_str = 'y ~ fa * fb' if fit_int else 'y ~ fa + fb'
+    return f"""# Self-contained base-R verification for StatCraft Balanced Two-Way ANOVA
+# Requires base R only (no external CRAN packages).
+
+y <- {_vector(y_vals)}
+fa <- factor({_r_str_vector(fa_vals)}, levels = {_r_str_vector(levels_a)})
+fb <- factor({_r_str_vector(fb_vals)}, levels = {_r_str_vector(levels_b)})
+
+fit <- aov({formula_str})
+tbl <- anova(fit)
+print(tbl)
+
+ss_err <- as.numeric(tbl[{err_idx}L, "Sum Sq"])
+ms_err <- as.numeric(tbl[{err_idx}L, "Mean Sq"])
+df_total <- sum(as.numeric(tbl[, "Df"]))
+ss_total <- sum(as.numeric(tbl[, "Sum Sq"]))
+s_val <- sqrt(ms_err)
+r_sq <- (ss_total - ss_err) / ss_total
+r_sq_adj <- 1.0 - (ms_err / (ss_total / df_total))
+
+cat("Runtime\\n")
+print(sessionInfo())
+
+cat("\\nStatCraft versus R\\n")
+reference <- {_vector([m[1] for m in metrics])}
+actual <- c({', '.join(m[2] for m in metrics)})
+difference <- actual - reference
+limit <- 1e-7 + 1e-6 * abs(reference)
+matches <- is.finite(difference) & abs(difference) <= limit
+comparison <- data.frame(Metric = {_r_str_vector([m[0] for m in metrics])}, StatCraft = reference,
+                         R = actual, Difference = difference, WithinTolerance = matches)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+old <- par(mfrow = c(2, 1), mar = c(4, 4, 3, 1))
+interaction.plot(fa, fb, y, type = "b", pch = 19, col = seq_along(levels(fb)),
+                 xlab = {json.dumps(fa_name, ensure_ascii=False)},
+                 ylab = {json.dumps(resp_name, ensure_ascii=False)},
+                 trace.label = {json.dumps(fb_name, ensure_ascii=False)},
+                 main = paste("Interaction Plot:", {json.dumps(resp_name, ensure_ascii=False)}))
+boxplot(y ~ interaction(fa, fb), col = "#DCEBF5", border = "#25729C",
+        ylab = {json.dumps(resp_name, ensure_ascii=False)},
+        main = paste("Cell Distributions:", {json.dumps(fa_name, ensure_ascii=False)}, "x", {json.dumps(fb_name, ensure_ascii=False)}))
+par(old)
+"""
+
+
 def build_script(presenter, entry):
     recipe = entry.get('recipe', {})
     action = recipe.get('action')
     if action not in SUPPORTED:
         raise ValueError(
-            'R verification supports OLS regression, two-level factorial DOE, I-MR, Xbar-R/S, '
-            'Attribute charts (P/NP/C/U/P\'/U\'), Normal Capability, Crossed Gage R&R, '
-            'One-Sample t, Two-Sample t, Paired t, and One-Way ANOVA.'
+            'R verification supports OLS regression, factorial DOE, Response Surface Regression, '
+            'I-MR, Xbar-R/S, Attribute charts (P/NP/C/U/P\'/U\'), Normal Capability, Crossed Gage R&R, '
+            'One-Sample t, Two-Sample t, Paired t, One-Way ANOVA, and balanced Two-Way ANOVA.'
         )
     if presenter.result_stale(entry) is not False:
         raise ValueError('Rerun the result on its source worksheet before exporting verification inputs.')
@@ -2092,4 +2384,8 @@ def build_script(presenter, entry):
         return _build_one_sample_t_script(sheet, entry)
     if action == 'paired_t':
         return _build_paired_t_script(sheet, entry)
+    if action == 'analyze_response_surface':
+        return _build_rsm_script(sheet, entry)
+    if action == 'twoway_anova':
+        return _build_twoway_anova_script(sheet, entry)
     return _build_ols_script(sheet, entry)

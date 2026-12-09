@@ -295,18 +295,22 @@ class InferenceVerificationTests(unittest.TestCase):
             Column('G', 'text', ['A', 'A', 'A', 'B', 'B', 'B']),
         ])
         e_t1 = p.one_sample_t({'data_format': 0, 'sample_cols': [0]})
+        e_t1_summ = p.one_sample_t({'data_format': 2, 'summarized': {'n': 10, 'mean': 5.0, 'sd': 1.2}})
         e_t2 = p.two_sample_t({'data_format': 1, 'sample1_col': 0, 'sample2_col': 1})
         e_tp = p.paired_t({'data_format': 1, 'sample1_col': 0, 'sample2_col': 1})
         e_aov = p.oneway_anova(2, 3)
 
         win = ModernWindow(p)
         try:
-            for entry, expect_xlsx in [
-                (e_t1, False),
-                (e_t2, True),
-                (e_tp, False),
-                (e_aov, True),
+            for entry, expect_r, expect_xlsx in [
+                (e_t1, True, True),
+                (e_t1_summ, False, False),
+                (e_t2, True, True),
+                (e_tp, True, True),
+                (e_aov, True, True),
             ]:
+                self.assertEqual(supports_r(entry), expect_r)
+                self.assertEqual(supports_xlsx(entry), expect_xlsx)
                 texts = [a.text() for a in win.build_output_context_menu(entry).actions()]
                 self.assertIn('Verify in R Workbench…', texts)
                 if expect_xlsx:

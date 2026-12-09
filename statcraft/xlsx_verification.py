@@ -20,9 +20,13 @@ from .engine import normalize_numeric
 from .r_verification import (
     _extract_attribute_rows,
     _extract_capability_rows,
+    _extract_one_sample_t_data,
     _extract_oneway_data,
+    _extract_paired_t_data,
     _extract_subgroup_rows,
     _extract_two_sample_t_data,
+    _extract_twoway_data,
+    _is_twoway_balanced,
     _normalize_imr_values,
 )
 from .subgroup_control import c4 as _sub_c4, c5 as _sub_c5, d2 as _sub_d2, d3 as _sub_d3
@@ -67,6 +71,14 @@ def supports(entry):
     if action == 'two_sample_t':
         fmt = result.get('data_format', params.get('settings', {}).get('data_format', 1))
         return isinstance(result.get('sample1'), dict) and isinstance(result.get('sample2'), dict) and fmt != 2
+    if action == 'one_sample_t':
+        fmt = result.get('data_format', params.get('settings', {}).get('data_format', 0))
+        return bool(result.get('samples')) and fmt != 2
+    if action == 'paired_t':
+        fmt = result.get('data_format', params.get('settings', {}).get('data_format', 1))
+        return isinstance(result.get('differences'), dict) and fmt != 2
+    if action == 'twoway_anova':
+        return _is_twoway_balanced(result)
     if action == 'oneway_anova':
         if result.get('analysis') != 'oneway_anova':
             return False
@@ -2000,6 +2012,484 @@ def _build_oneway_anova_workbook(presenter, entry):
     return workbook
 
 
+def _build_one_sample_t_workbook(presenter, entry):
+    sheet = presenter.result_worksheet(entry)
+    result = entry['result']
+    raw_samples = _extract_one_sample_t_data(sheet, entry)
+    res_samples = result.get('samples') or []
+    if len(raw_samples) != len(res_samples):
+        raise ValueError('One-Sample t column count mismatch against saved result.')
+
+    conf_level = float(result.get('confidence_level', 95.0))
+    perform_test = bool(result.get('perform_test', True))
+    hyp_mean = float(result.get('hypothesized_mean', 0.0))
+    alt = str(result.get('alternative', 'not_equal'))
+    alpha = (100.0 - conf_level) / 100.0
+    tail_p = alpha / 2.0 if alt == 'not_equal' else alpha
+
+    max_n = max(len(v) for _, v in raw_samples)
+    m_cols = len(raw_samples)
+    _check_budget(max_n * m_cols + m_cols * 20 + 100, m_cols + 6, max_n + 25)
+
+    workbook, summary, inputs, calc = _init_verification_sheets([
+        'Edit only the blue sample observations on Inputs (fixed sample sizes preserved).',
+        'One-Sample t uses classic Excel BETADIST/BETAINV for exact two- and one-sided inference.',
+        'Green "Match" means Excel matches the saved StatCraft result within 1e-7 + 1e-6 * |ref|.',
+        'After changing Inputs, open Verification and verify row 6 recalculates.',
+    ])
+
+    _headers(inputs, 1, tuple(name for name, _ in raw_samples))
+    for c_i, (_, vals) in enumerate(raw_samples, 1):
+        for r_i, val in enumerate(vals, 2):
+            inputs.cell(r_i, c_i, float(val)).font = _EDITABLE_FONT
+    inputs.auto_filter.ref = f'A1:{_column(m_cols)}{1 + max_n}'
+
+    _headers(calc, 1, ('Quantity', *(name for name, _ in raw_samples)))
+    qty_labels = [
+        'N', 'Mean', 'StDev', 'SE Mean', 'DF', 'Hypothesized Mean', 'Alpha',
+        'T-Value', 'Two-Tail P', 'P-Value', 'Tail Probability', 'Critical T', 'CI Lower', 'CI Upper',
+    ]
+    for r_i, q_lbl in enumerate(qty_labels, 2):
+        _text(calc, r_i, 1, q_lbl)
+
+    valid_checks = []
+    references = []
+    formulas = []
+    chart_tbl_col = m_cols + 3
+    _text(calc, 1, chart_tbl_col, 'Sample')
+    _text(calc, 1, chart_tbl_col + 1, 'Mean')
+
+    for i, ((col_name, vals), s_res) in enumerate(zip(raw_samples, res_samples), 1):
+        n_i = len(vals)
+        end_i = 1 + n_i
+        in_ltr = _column(i)
+        c_col = 1 + i
+        c_ltr = _column(c_col)
+        if alt == 'less_than':
+            p_expr = f'=IF({c_ltr}9<=0,0.5*{c_ltr}10,1-0.5*{c_ltr}10)'
+        elif alt == 'greater_than':
+            p_expr = f'=IF({c_ltr}9>=0,0.5*{c_ltr}10,1-0.5*{c_ltr}10)'
+        else:
+            p_expr = f'={c_ltr}10'
+
+        col_exprs = [
+            f'=COUNT(Inputs!${in_ltr}$2:${in_ltr}${end_i})',
+            f'=AVERAGE(Inputs!${in_ltr}$2:${in_ltr}${end_i})',
+            f'=STDEV(Inputs!${in_ltr}$2:${in_ltr}${end_i})',
+            f'={c_ltr}4/SQRT({c_ltr}2)',
+            f'={c_ltr}2-1',
+            hyp_mean,
+            alpha,
+            f'=IF({c_ltr}5>0,({c_ltr}3-{c_ltr}7)/{c_ltr}5,0)',
+            f'=BETADIST({c_ltr}6/({c_ltr}6+{c_ltr}9^2),{c_ltr}6/2,0.5)',
+            p_expr,
+            tail_p,
+            f'=IF({c_ltr}12=0.5,0,IF({c_ltr}12<0.5,SQRT({c_ltr}6*(1/BETAINV(2*{c_ltr}12,{c_ltr}6/2,0.5)-1)),-SQRT({c_ltr}6*(1/BETAINV(2*(1-{c_ltr}12),{c_ltr}6/2,0.5)-1))))',
+            f'={c_ltr}3-{c_ltr}13*{c_ltr}5',
+            f'={c_ltr}3+{c_ltr}13*{c_ltr}5',
+        ]
+        for r_i, expr in enumerate(col_exprs, 2):
+            calc.cell(r_i, c_col, expr)
+
+        _text(calc, 1 + i, chart_tbl_col, col_name)
+        calc.cell(1 + i, chart_tbl_col + 1, f'=IF(Verification!$B$7="Valid",{c_ltr}3,NA())')
+
+        valid_checks.extend([
+            f'COUNT(Inputs!{in_ltr}2:{in_ltr}{end_i})={n_i}',
+            f'COUNTA(Inputs!{in_ltr}2:{in_ltr}{end_i})={n_i}',
+            f'Calculations!${c_ltr}$2>=2',
+            f'Calculations!${c_ltr}$4>0',
+        ])
+
+        prefix = '' if m_cols == 1 else f'{col_name}: '
+        references.extend([
+            (f'{prefix}N', s_res['n']),
+            (f'{prefix}Mean', s_res['mean']),
+            (f'{prefix}StDev', s_res['sd']),
+            (f'{prefix}SE Mean', s_res['se_mean']),
+            (f'{prefix}DF', s_res['df']),
+        ])
+        formulas.extend([
+            f'Calculations!${c_ltr}$2',
+            f'Calculations!${c_ltr}$3',
+            f'Calculations!${c_ltr}$4',
+            f'Calculations!${c_ltr}$5',
+            f'Calculations!${c_ltr}$6',
+        ])
+        if s_res.get('ci_lower') is not None:
+            references.append((f'{prefix}CI Lower', s_res['ci_lower']))
+            formulas.append(f'Calculations!${c_ltr}$14')
+        if s_res.get('ci_upper') is not None:
+            references.append((f'{prefix}CI Upper', s_res['ci_upper']))
+            formulas.append(f'Calculations!${c_ltr}$15')
+        if perform_test and s_res.get('t_statistic') is not None:
+            references.extend([
+                (f'{prefix}T-Value', s_res['t_statistic']),
+                (f'{prefix}P-Value', s_res['p_value']),
+            ])
+            formulas.extend([
+                f'Calculations!${c_ltr}$9',
+                f'Calculations!${c_ltr}$11',
+            ])
+
+    summary['B7'] = f'=IFERROR(IF(AND({",".join(valid_checks)}),"Valid","Check inputs"),"Check inputs")'
+    settings = [
+        ('Worksheet', sheet.name),
+        ('Samples', ', '.join(name for name, _ in raw_samples)),
+        ('Perform test', 'Yes' if perform_test else 'No'),
+        ('Hypothesized mean', hyp_mean),
+        ('Alternative', alt),
+        ('Saved confidence level', conf_level / 100.0),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = BarChart()
+    chart.type = 'col'
+    chart.title = 'One-Sample t Sample Means'
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = 'Sample'
+    chart.y_axis.title = 'Mean'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.legend = None
+    chart.width, chart.height = 17, 9
+    chart.add_data(Reference(calc, min_col=chart_tbl_col + 1, min_row=1, max_row=1 + m_cols), titles_from_data=True)
+    chart.set_categories(Reference(calc, min_col=chart_tbl_col, min_row=2, max_row=1 + m_cols))
+    chart.series[0].graphicalProperties.solidFill = '25729C'
+    summary.add_chart(chart, 'G10')
+    return workbook
+
+
+def _build_paired_t_workbook(presenter, entry):
+    sheet = presenter.result_worksheet(entry)
+    result = entry['result']
+    s1_name, vals1, s2_name, vals2 = _extract_paired_t_data(sheet, entry)
+    n_pairs = len(vals1)
+    end = 1 + n_pairs
+
+    conf_level = float(result.get('confidence_level', 95.0))
+    hyp_diff = float(result.get('hypothesized_difference', 0.0))
+    alt = str(result.get('alternative', 'not_equal'))
+    alpha = (100.0 - conf_level) / 100.0
+    tail_p = alpha / 2.0 if alt == 'not_equal' else alpha
+    _check_budget(n_pairs * 4 + 120, 8, n_pairs + 25)
+
+    workbook, summary, inputs, calc = _init_verification_sheets([
+        f'Edit only the blue paired observations on Inputs (fixed {n_pairs} pairs).',
+        'Paired t computes row differences and classic Excel BETADIST/BETAINV inference.',
+        'Green "Match" means Excel matches the saved StatCraft result within 1e-7 + 1e-6 * |ref|.',
+        'After changing Inputs, open Verification and inspect row 6.',
+    ])
+
+    _headers(inputs, 1, (s1_name, s2_name))
+    for r_i, (v1, v2) in enumerate(zip(vals1, vals2), 2):
+        inputs.cell(r_i, 1, float(v1)).font = _EDITABLE_FONT
+        inputs.cell(r_i, 2, float(v2)).font = _EDITABLE_FONT
+    inputs.auto_filter.ref = f'A1:B{end}'
+
+    _text(calc, 1, 4, 'Paired Difference')
+    for r_i in range(2, end + 1):
+        calc.cell(r_i, 4, f'=Inputs!A{r_i}-Inputs!B{r_i}')
+
+    if alt == 'less_than':
+        p_formula = '=IF(B15<=0,0.5*B16,1-0.5*B16)'
+    elif alt == 'greater_than':
+        p_formula = '=IF(B15>=0,0.5*B16,1-0.5*B16)'
+    else:
+        p_formula = '=B16'
+
+    _headers(calc, 1, ('Quantity', 'Formula'))
+    rows_calc = [
+        ('Sample 1 N', f'=COUNT(Inputs!$A$2:$A${end})'),
+        ('Sample 1 Mean', f'=AVERAGE(Inputs!$A$2:$A${end})'),
+        ('Sample 1 StDev', f'=STDEV(Inputs!$A$2:$A${end})'),
+        ('Sample 2 N', f'=COUNT(Inputs!$B$2:$B${end})'),
+        ('Sample 2 Mean', f'=AVERAGE(Inputs!$B$2:$B${end})'),
+        ('Sample 2 StDev', f'=STDEV(Inputs!$B$2:$B${end})'),
+        ('Paired N', f'=COUNT(D2:D{end})'),
+        ('Mean Difference', f'=AVERAGE(D2:D{end})'),
+        ('StDev Difference', f'=STDEV(D2:D{end})'),
+        ('SE Mean Diff', '=B10/SQRT(B8)'),
+        ('DF', '=B8-1'),
+        ('Hypothesized Diff', hyp_diff),
+        ('Alpha', alpha),
+        ('T-Value', '=IF(B11>0,(B9-B13)/B11,0)'),
+        ('Two-Tail P', '=BETADIST(B12/(B12+B15^2),B12/2,0.5)'),
+        ('P-Value', p_formula),
+        ('Tail Probability', tail_p),
+        ('Critical T', '=IF(B18=0.5,0,IF(B18<0.5,SQRT(B12*(1/BETAINV(2*B18,B12/2,0.5)-1)),-SQRT(B12*(1/BETAINV(2*(1-B18),B12/2,0.5)-1))))'),
+        ('CI Lower', '=B9-B19*B11'),
+        ('CI Upper', '=B9+B19*B11'),
+    ]
+    for r_i, (lbl, expr) in enumerate(rows_calc, 2):
+        _text(calc, r_i, 1, lbl)
+        calc.cell(r_i, 2, expr)
+
+    _text(calc, 1, 6, 'Sample')
+    _text(calc, 1, 7, 'Mean')
+    _text(calc, 2, 6, s1_name)
+    calc.cell(2, 7, '=IF(Verification!$B$7="Valid",B3,NA())')
+    _text(calc, 3, 6, s2_name)
+    calc.cell(3, 7, '=IF(Verification!$B$7="Valid",B6,NA())')
+
+    summary['B7'] = (
+        f'=IFERROR(IF(AND(COUNT(Inputs!A2:A{end})={n_pairs},COUNTA(Inputs!A2:A{end})={n_pairs},'
+        f'COUNT(Inputs!B2:B{end})={n_pairs},COUNTA(Inputs!B2:B{end})={n_pairs},'
+        f'Calculations!$B$8>=2,Calculations!$B$11>0),"Valid","Check inputs"),"Check inputs")'
+    )
+
+    s1 = result['sample1']
+    s2 = result['sample2']
+    diff_res = result['differences']
+    references = [
+        ('Sample 1 Mean', s1['mean']),
+        ('Sample 1 StDev', s1['sd']),
+        ('Sample 2 Mean', s2['mean']),
+        ('Sample 2 StDev', s2['sd']),
+        ('Paired N', diff_res['n']),
+        ('Mean Difference', diff_res['mean']),
+        ('StDev Difference', diff_res['sd']),
+        ('SE Mean Diff', diff_res['se_mean']),
+        ('DF', result['df']),
+        ('T-Value', result['t_statistic']),
+        ('P-Value', result['p_value']),
+    ]
+    formulas = [
+        'Calculations!$B$3',
+        'Calculations!$B$4',
+        'Calculations!$B$6',
+        'Calculations!$B$7',
+        'Calculations!$B$8',
+        'Calculations!$B$9',
+        'Calculations!$B$10',
+        'Calculations!$B$11',
+        'Calculations!$B$12',
+        'Calculations!$B$15',
+        'Calculations!$B$17',
+    ]
+    if diff_res.get('ci_lower') is not None:
+        references.append(('CI Lower', diff_res['ci_lower']))
+        formulas.append('Calculations!$B$20')
+    if diff_res.get('ci_upper') is not None:
+        references.append(('CI Upper', diff_res['ci_upper']))
+        formulas.append('Calculations!$B$21')
+
+    settings = [
+        ('Worksheet', sheet.name),
+        ('Sample 1', s1_name),
+        ('Sample 2', s2_name),
+        ('Hypothesized diff', hyp_diff),
+        ('Alternative', alt),
+        ('Saved confidence level', conf_level / 100.0),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = BarChart()
+    chart.type = 'col'
+    chart.title = f'Paired Means: {s1_name} vs {s2_name}'
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = 'Condition'
+    chart.y_axis.title = 'Mean'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.legend = None
+    chart.width, chart.height = 17, 9
+    chart.add_data(Reference(calc, min_col=7, min_row=1, max_row=3), titles_from_data=True)
+    chart.set_categories(Reference(calc, min_col=6, min_row=2, max_row=3))
+    chart.series[0].graphicalProperties.solidFill = '25729C'
+    summary.add_chart(chart, 'G10')
+    return workbook
+
+
+def _build_twoway_anova_workbook(presenter, entry):
+    sheet = presenter.result_worksheet(entry)
+    result = entry['result']
+    resp_name, fa_name, fb_name, levels_a, levels_b, rows = _extract_twoway_data(sheet, entry)
+    fit_int = bool(result.get('fit_interaction', True))
+
+    k_a = len(levels_a)
+    k_b = len(levels_b)
+    n_obs = len(rows)
+    repeats = n_obs // (k_a * k_b)
+    last = 1 + n_obs
+    _check_budget(n_obs * 14 + k_a * 4 + 120, 22, max(n_obs, k_a) + 35)
+
+    workbook, summary, inputs, calc = _init_verification_sheets((
+        f'Edit the blue response cells on Inputs to recalculate Two-Way ANOVA ({k_a}x{k_b}, {repeats} repeats).',
+        'Balanced orthogonal Two-Way ANOVA uses standard Excel AVERAGEIF, SUM, and FDIST.',
+        'Green "Match" means Excel matches the saved StatCraft result within 1e-7 + 1e-6 * |ref|.',
+    ))
+
+    _headers(inputs, 1, ('Worksheet row', fa_name, fb_name, resp_name))
+    inputs.freeze_panes = 'D2'
+
+    a_id_map = {str(lv): i for i, lv in enumerate(levels_a, 1)}
+    b_id_map = {str(lv): i for i, lv in enumerate(levels_b, 1)}
+    c_id_map = {
+        (str(la), str(lb)): (i - 1) * k_b + j
+        for i, la in enumerate(levels_a, 1)
+        for j, lb in enumerate(levels_b, 1)
+    }
+
+    _headers(calc, 1, (
+        'Worksheet row', 'A_ID', 'B_ID', 'Cell_ID', 'Centered',
+        'Mean_A', 'Mean_B', 'Mean_AB', 'SS_A_i', 'SS_B_i', 'SS_AB_i', 'SS_Err_i', 'SS_Tot_i',
+    ))
+    err_expr_tpl = '=(E{r}-H{r})^2' if fit_int else '=(E{r}-(F{r}+G{r}-$Q$2))^2'
+    for r_idx, (ws_row1, a_s, b_s, y_val) in enumerate(rows, 2):
+        inputs.cell(r_idx, 1, ws_row1)
+        _text(inputs, r_idx, 2, a_s)
+        _text(inputs, r_idx, 3, b_s)
+        inputs.cell(r_idx, 4, float(y_val)).font = _EDITABLE_FONT
+
+        calc.cell(r_idx, 1, f'=Inputs!A{r_idx}')
+        calc.cell(r_idx, 2, a_id_map[a_s])
+        calc.cell(r_idx, 3, b_id_map[b_s])
+        calc.cell(r_idx, 4, c_id_map[(a_s, b_s)])
+        calc.cell(r_idx, 5, f'=Inputs!D{r_idx}-Inputs!$D$2')
+        calc.cell(r_idx, 6, f'=AVERAGEIF($B$2:$B${last},B{r_idx},$E$2:$E${last})')
+        calc.cell(r_idx, 7, f'=AVERAGEIF($C$2:$C${last},C{r_idx},$E$2:$E${last})')
+        calc.cell(r_idx, 8, f'=AVERAGEIF($D$2:$D${last},D{r_idx},$E$2:$E${last})')
+        calc.cell(r_idx, 9, f'=(F{r_idx}-$Q$2)^2')
+        calc.cell(r_idx, 10, f'=(G{r_idx}-$Q$2)^2')
+        calc.cell(r_idx, 11, f'=(H{r_idx}-F{r_idx}-G{r_idx}+$Q$2)^2')
+        calc.cell(r_idx, 12, err_expr_tpl.format(r=r_idx))
+        calc.cell(r_idx, 13, f'=(E{r_idx}-$Q$2)^2')
+    inputs.auto_filter.ref = f'A1:D{last}'
+
+    _text(calc, 1, 16, 'Parameter')
+    _text(calc, 1, 17, 'Value')
+    scalar_rows = [
+        ('Grand Mean (Centered)', f'=AVERAGE(E2:E{last})'),
+        ('Levels A', k_a),
+        ('Levels B', k_b),
+        ('Repeats', repeats),
+        ('DF A', '=Q3-1'),
+        ('DF B', '=Q4-1'),
+        ('DF Interaction', '=Q6*Q7' if fit_int else 0),
+        ('DF Error', '=Q3*Q4*(Q5-1)' if fit_int else '=(Q3*Q4*Q5)-Q6-Q7-1'),
+        ('DF Total', f'=COUNT(Inputs!$D$2:$D${last})-1'),
+        ('SS A', f'=SUM(I2:I{last})'),
+        ('SS B', f'=SUM(J2:J{last})'),
+        ('SS Interaction', f'=SUM(K2:K{last})' if fit_int else 0),
+        ('SS Error', f'=SUM(L2:L{last})'),
+        ('SS Total', f'=SUM(M2:M{last})'),
+        ('MS A', '=Q11/Q6'),
+        ('MS B', '=Q12/Q7'),
+        ('MS Interaction', '=IF(Q8>0,Q13/Q8,0)'),
+        ('MS Error', '=Q14/Q9'),
+        ('F A', '=IF(Q19>0,Q16/Q19,NA())'),
+        ('P A', '=FDIST(Q20,Q6,Q9)'),
+        ('F B', '=IF(Q19>0,Q17/Q19,NA())'),
+        ('P B', '=FDIST(Q22,Q7,Q9)'),
+        ('F Interaction', '=IF(AND(Q8>0,Q19>0),Q18/Q19,NA())'),
+        ('P Interaction', '=IF(Q8>0,FDIST(Q24,Q8,Q9),NA())'),
+        ('S', '=SQRT(Q19)'),
+        ('R-squared', '=IF(Q15>0,(Q15-Q14)/Q15,0)'),
+        ('Adjusted R-squared', '=IF(AND(Q15>0,Q10>0),1-(Q19/(Q15/Q10)),0)'),
+    ]
+    for r_i, (pname, expr) in enumerate(scalar_rows, 2):
+        _text(calc, r_i, 16, pname)
+        calc.cell(r_i, 17, expr)
+
+    # Chart summary table S..T: Factor A level means
+    _text(calc, 1, 19, fa_name)
+    _text(calc, 1, 20, f'Mean ({resp_name})')
+    for aid, la in enumerate(levels_a, 1):
+        r_i = aid + 1
+        _text(calc, r_i, 19, str(la))
+        calc.cell(r_i, 20, f'=IF(Verification!$B$7="Valid",AVERAGEIF($B$2:$B${last},{aid},$E$2:$E${last})+Inputs!$D$2,NA())')
+
+    summary['B7'] = f'=IFERROR(IF(AND(COUNT(Inputs!D2:D{last})={n_obs},COUNTA(Inputs!D2:D{last})={n_obs},Calculations!$Q$19>0),"Valid","Check inputs"),"Check inputs")'
+
+    references = [
+        (f'{fa_name} DF', result['df_a']),
+        (f'{fa_name} SS', result['ss_a']),
+        (f'{fa_name} MS', result['ms_a']),
+        (f'{fa_name} F', result['f_a']),
+        (f'{fa_name} P', result['p_a']),
+        (f'{fb_name} DF', result['df_b']),
+        (f'{fb_name} SS', result['ss_b']),
+        (f'{fb_name} MS', result['ms_b']),
+        (f'{fb_name} F', result['f_b']),
+        (f'{fb_name} P', result['p_b']),
+    ]
+    formulas = [
+        'Calculations!$Q$6',
+        'Calculations!$Q$11',
+        'Calculations!$Q$16',
+        'Calculations!$Q$20',
+        'Calculations!$Q$21',
+        'Calculations!$Q$7',
+        'Calculations!$Q$12',
+        'Calculations!$Q$17',
+        'Calculations!$Q$22',
+        'Calculations!$Q$23',
+    ]
+    if fit_int and result.get('df_ab', 0) > 0:
+        references.extend([
+            ('Interaction DF', result['df_ab']),
+            ('Interaction SS', result['ss_ab']),
+            ('Interaction MS', result['ms_ab']),
+            ('Interaction F', result['f_ab']),
+            ('Interaction P', result['p_ab']),
+        ])
+        formulas.extend([
+            'Calculations!$Q$8',
+            'Calculations!$Q$13',
+            'Calculations!$Q$18',
+            'Calculations!$Q$24',
+            'Calculations!$Q$25',
+        ])
+    references.extend([
+        ('Error DF', result['df_error']),
+        ('Error SS', result['ss_error']),
+        ('Error MS', result['ms_error']),
+        ('Total DF', result['df_total']),
+        ('Total SS', result['ss_total']),
+        ('S', result['s']),
+        ('R-squared', result['r_squared']),
+        ('Adjusted R-squared', result['adjusted_r_squared']),
+    ])
+    formulas.extend([
+        'Calculations!$Q$9',
+        'Calculations!$Q$14',
+        'Calculations!$Q$19',
+        'Calculations!$Q$10',
+        'Calculations!$Q$15',
+        'Calculations!$Q$26',
+        'Calculations!$Q$27',
+        'Calculations!$Q$28',
+    ])
+
+    settings = [
+        ('Worksheet', sheet.name),
+        ('Response', resp_name),
+        ('Factor A', f'{fa_name} ({k_a})'),
+        ('Factor B', f'{fb_name} ({k_b})'),
+        ('Repeats', repeats),
+        ('Fit interaction', 'Yes' if fit_int else 'No'),
+        ('Saved confidence level', float(result.get('confidence', 0.95))),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = BarChart()
+    chart.type = 'col'
+    chart.title = f'Main Effect Means: {resp_name} by {fa_name}'
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = fa_name
+    chart.y_axis.title = f'Mean ({resp_name})'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.legend = None
+    chart.width, chart.height = 17, 9
+    chart.add_data(Reference(calc, min_col=20, min_row=1, max_row=1 + k_a), titles_from_data=True)
+    chart.set_categories(Reference(calc, min_col=19, min_row=2, max_row=1 + k_a))
+    chart.series[0].graphicalProperties.solidFill = '25729C'
+    summary.add_chart(chart, 'G10')
+    return workbook
+
+
 def build_workbook(presenter, entry):
     """Build an editable workbook with fixed membership of the originally analyzed rows."""
     if isinstance(entry, dict) and entry.get('recipe', {}).get('action') == 'attribute_control_chart':
@@ -2007,8 +2497,10 @@ def build_workbook(presenter, entry):
         ct = str(result.get('chart_type', result.get('chart', ''))).upper().strip().replace('′', "'")
         if ct in ("P'", "U'"):
             raise ValueError("Excel verification supports P, NP, C, and U attribute charts (use R Workbench for Laney P'/U').")
-    if isinstance(entry, dict) and entry.get('recipe', {}).get('action') == 'two_sample_t' and not supports(entry):
+    if isinstance(entry, dict) and entry.get('recipe', {}).get('action') in ('two_sample_t', 'one_sample_t', 'paired_t') and not supports(entry):
         raise ValueError('Excel verification requires raw sample data (not summarized statistics).')
+    if isinstance(entry, dict) and entry.get('recipe', {}).get('action') == 'twoway_anova' and not supports(entry):
+        raise ValueError('Excel verification supports balanced Two-Way ANOVA designs with positive residual variance.')
     if isinstance(entry, dict) and entry.get('recipe', {}).get('action') in _FACTORIAL and not supports(entry):
         raise ValueError(
             'Excel verification supports two-level numeric factorials with numeric blocks '
@@ -2018,7 +2510,7 @@ def build_workbook(presenter, entry):
         raise ValueError(
             'Excel verification supports continuous main-effects regression, two-level factorial DOE, '
             'I-MR, Xbar-R/S, Attribute (P/NP/C/U), Normal Capability, Crossed Gage R&R, '
-            'Two-Sample t, and One-Way ANOVA.'
+            'One-Sample t, Two-Sample t, Paired t, One-Way ANOVA, and balanced Two-Way ANOVA.'
         )
     if presenter.result_stale(entry) is not False:
         raise ValueError('Rerun the result on its source worksheet before exporting verification inputs.')
@@ -2038,6 +2530,12 @@ def build_workbook(presenter, entry):
         return _build_two_sample_t_workbook(presenter, entry)
     if action == 'oneway_anova':
         return _build_oneway_anova_workbook(presenter, entry)
+    if action == 'one_sample_t':
+        return _build_one_sample_t_workbook(presenter, entry)
+    if action == 'paired_t':
+        return _build_paired_t_workbook(presenter, entry)
+    if action == 'twoway_anova':
+        return _build_twoway_anova_workbook(presenter, entry)
     return _build_ols_workbook(presenter, entry)
 
 

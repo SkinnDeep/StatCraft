@@ -4,6 +4,7 @@ Numerical solve/covariance use centered, scaled NumPy SVD, not native binaries.
 Official API references: numpy.org/doc/stable/reference/generated/numpy.linalg.svd.html
 and docs.scipy.org/doc/scipy/reference/generated/scipy.stats.{t,f}.html.
 """
+import itertools
 import math
 import numpy as np
 from scipy import stats
@@ -225,16 +226,15 @@ def _encode_categorical_predictor(col, raw_values, coding_spec=None):
     return basis, labels, info, level_vectors
 
 
-def fit_general_regression(
+def build_general_regression_design(
     worksheet,
     response_index,
     continuous_indices=(),
     categorical_indices=(),
     terms=None,
-    confidence=0.95,
     categorical_coding=None,
 ):
-    """Fit OLS regression with continuous, categorical, interaction, and quadratic terms."""
+    """Build complete-case response vector and OLS design matrix for general regression."""
     cont = list(continuous_indices or ())
     cat = list(categorical_indices or ())
     all_pred_idx = cont + cat
@@ -354,6 +354,55 @@ def fit_general_regression(
                 design_meta.append((t, combo))
     if len(design_cols) > 120:
         raise ValueError("Expanded model exceeds 120 terms.")
+
+    return {
+        "resp_col": resp_col,
+        "cont_cols": cont_cols,
+        "cat_cols": cat_cols,
+        "length": length,
+        "complete_rows": complete_rows,
+        "y_vals": y_vals,
+        "design_cols": design_cols,
+        "design_names": design_names,
+        "design_meta": design_meta,
+        "cat_coding": cat_coding,
+        "scheme_label": scheme_label,
+        "cat_level_vectors": cat_level_vectors,
+        "term_list": term_list,
+    }
+
+
+def fit_general_regression(
+    worksheet,
+    response_index,
+    continuous_indices=(),
+    categorical_indices=(),
+    terms=None,
+    confidence=0.95,
+    categorical_coding=None,
+):
+    """Fit OLS regression with continuous, categorical, interaction, and quadratic terms."""
+    built = build_general_regression_design(
+        worksheet,
+        response_index,
+        continuous_indices=continuous_indices,
+        categorical_indices=categorical_indices,
+        terms=terms,
+        categorical_coding=categorical_coding,
+    )
+    resp_col = built["resp_col"]
+    cont_cols = built["cont_cols"]
+    cat_cols = built["cat_cols"]
+    length = built["length"]
+    complete_rows = built["complete_rows"]
+    y_vals = built["y_vals"]
+    design_cols = built["design_cols"]
+    design_names = built["design_names"]
+    design_meta = built["design_meta"]
+    cat_coding = built["cat_coding"]
+    scheme_label = built["scheme_label"]
+    cat_level_vectors = built["cat_level_vectors"]
+    term_list = built["term_list"]
 
     res = multiple_regression(
         design_cols,
