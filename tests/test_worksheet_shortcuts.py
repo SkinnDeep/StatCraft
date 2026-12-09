@@ -177,6 +177,95 @@ class WorksheetShortcutTests(unittest.TestCase):
             win.deleteLater()
             self.app.processEvents()
 
+    def test_delete_key_removes_cells_and_asterisks_and_clear_cells_trims_trailing(self):
+        from PySide6.QtWidgets import QTableWidgetSelectionRange
+
+        win = ModernWindow(sandbox_mode=True)
+        try:
+            win.presenter.worksheet = Worksheet(
+                "S_DEL",
+                [
+                    Column("A", "number", [10.0, 20.0, 30.0]),
+                    Column("B", "number", [10.0, None, 30.0]),
+                    Column("C", "number", [10.0, None, None, 40.0]),
+                    Column("D", "number", [1.0, 2.0, 3.0]),
+                    Column("E", "number", [100.0, 200.0, 300.0]),
+                ],
+            )
+            win.refresh()
+
+            # 1. Single cell in middle via Delete key -> removed & shifted up without leftover '*', undo restores.
+            win.table.clearSelection()
+            win.table.setCurrentCell(1, 0)
+            win.table.setRangeSelected(QTableWidgetSelectionRange(1, 0, 1, 0), True)
+            QTest.keyClick(win.table, Qt.Key.Key_Delete)
+            self.assertEqual(win.presenter.worksheet.columns[0].values, [10.0, 30.0])
+            self.assertEqual(win.table.item(2, 0).text(), "")
+            win.undo()
+            self.assertEqual(win.presenter.worksheet.columns[0].values, [10.0, 20.0, 30.0])
+
+            # 2. Leftover '*' in middle via Delete key -> completely removed.
+            self.assertEqual(win.table.item(1, 1).text(), "*")
+            win.table.clearSelection()
+            win.table.setCurrentCell(1, 1)
+            win.table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 1, 1), True)
+            QTest.keyClick(win.table, Qt.Key.Key_Delete)
+            self.assertEqual(win.presenter.worksheet.columns[1].values, [10.0, 30.0])
+
+            # 3. Trailing '*' exposed when bottom value deleted -> trailing None trimmed completely.
+            win.table.clearSelection()
+            win.table.setCurrentCell(3, 2)
+            win.table.setRangeSelected(QTableWidgetSelectionRange(3, 2, 3, 2), True)
+            QTest.keyClick(win.table, Qt.Key.Key_Delete)
+            self.assertEqual(win.presenter.worksheet.columns[2].values, [10.0])
+            self.assertEqual(win.table.item(1, 2).text(), "")
+            self.assertEqual(win.table.item(2, 2).text(), "")
+            self.assertEqual(win.table.item(3, 2).text(), "")
+
+            # 4. Full-range single-column selection + Delete key -> emptied completely.
+            win.table.clearSelection()
+            win.table.setCurrentCell(0, 3)
+            win.table.setRangeSelected(QTableWidgetSelectionRange(0, 3, 2, 3), True)
+            QTest.keyClick(win.table, Qt.Key.Key_Delete)
+            self.assertEqual(win.presenter.worksheet.columns[3].values, [])
+            for r in range(3):
+                self.assertEqual(win.table.item(r, 3).text(), "")
+
+            # 5. Clear Cells on single bottom cell trims trailing '*', while interior cell keeps '*' alignment.
+            win.table.clearSelection()
+            win.table.setCurrentCell(2, 4)
+            win.table.setRangeSelected(QTableWidgetSelectionRange(2, 4, 2, 4), True)
+            win.clear_cells()
+            self.assertEqual(win.presenter.worksheet.columns[4].values, [100.0, 200.0])
+
+            win.table.clearSelection()
+            win.table.setCurrentCell(0, 4)
+            win.table.setRangeSelected(QTableWidgetSelectionRange(0, 4, 0, 4), True)
+            win.clear_cells()
+            self.assertEqual(win.presenter.worksheet.columns[4].values, [None, 200.0])
+            self.assertEqual(win.table.item(0, 4).text(), "*")
+
+            # 6. Delete key while focused in ToolSearchBar edits query text instead of worksheet.
+            win.tool_search_bar.focus_search()
+            win.tool_search_bar.query_edit.setText("anova")
+            win.tool_search_bar.query_edit.setCursorPosition(0)
+            QTest.keyClick(win.tool_search_bar.query_edit, Qt.Key.Key_Delete)
+            self.assertEqual(win.tool_search_bar.query_edit.text(), "nova")
+            self.assertEqual(win.presenter.worksheet.columns[4].values, [None, 200.0])
+            win.tool_search_bar.hide_popup()
+
+            # 7. Selected row header + delete_selected_cells removes full row across all columns.
+            win.select_worksheet_row(1, extend=False)
+            win.delete_selected_cells()
+            self.assertEqual(win.presenter.worksheet.columns[0].values, [10.0, 30.0])
+            self.assertEqual(win.presenter.worksheet.columns[4].values, [])
+        finally:
+            win.presenter.dirty = False
+            win.presenter._results_dirty = False
+            win.close()
+            win.deleteLater()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

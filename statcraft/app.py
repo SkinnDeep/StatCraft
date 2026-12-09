@@ -8011,6 +8011,46 @@ class Presenter:
         self.worksheet.columns = updated
         self.dirty = True
 
+    def _trim_trailing_missing(self, col):
+        if self.native_project is not None and not getattr(self.native_project, "statcraft_owned", False):
+            return
+        while col.values and (col.values[-1] is None or (col.kind == "text" and col.values[-1] == "")):
+            col.values.pop()
+
+    @undoable
+    def delete_cells(self, ranges):
+        if self.native_project is not None and not getattr(self.native_project, "statcraft_owned", False):
+            raise ValueError("Deleting rows in imported native projects is not supported.")
+        ncols = len(self.worksheet.columns)
+        rows_by_col = {}
+        for top, bottom, left, right in ranges:
+            lo_r, hi_r = max(0, int(top)), max(0, int(bottom))
+            if hi_r < lo_r:
+                lo_r, hi_r = hi_r, lo_r
+            lo_c, hi_c = max(0, int(left)), min(ncols - 1, int(right))
+            for col_idx in range(lo_c, hi_c + 1):
+                rows_by_col.setdefault(col_idx, set()).update(range(lo_r, hi_r + 1))
+        if not rows_by_col:
+            return
+        for col_idx in sorted(rows_by_col):
+            col = self.worksheet.columns[col_idx]
+            if col.metadata.get('formula') and self.auto_calculate_formulas:
+                raise ValueError('C' + str(col_idx + 1) + ' is calculated. Remove its formula or turn off automatic calculation before editing its cells.')
+        changed = False
+        for col_idx, row_set in rows_by_col.items():
+            col = self.worksheet.columns[col_idx]
+            before = list(col.values)
+            for r in sorted(row_set, reverse=True):
+                if 0 <= r < len(col.values):
+                    del col.values[r]
+            self._trim_trailing_missing(col)
+            if not col.values and not col.metadata.get('formula') and col.kind == 'number':
+                col.metadata['auto_type'] = True
+            if col.values != before:
+                changed = True
+        if changed:
+            self.dirty = True
+
     @undoable
     def delete_rows(self, rows, indices=None):
         row_set = sorted({int(r) for r in rows})
@@ -8024,6 +8064,7 @@ class Presenter:
             for r in reversed(row_set):
                 if r < len(col.values):
                     del col.values[r]
+            self._trim_trailing_missing(col)
         self.dirty = True
 
     @undoable
@@ -8378,13 +8419,55 @@ class Presenter:
         self.dirty = True
 
     @undoable
+    def clear_cells(self, ranges):
+        ncols = len(self.worksheet.columns)
+        rows_by_col = {}
+        for top, bottom, left, right in ranges:
+            lo_r, hi_r = max(0, int(top)), max(0, int(bottom))
+            if hi_r < lo_r:
+                lo_r, hi_r = hi_r, lo_r
+            lo_c, hi_c = max(0, int(left)), min(ncols - 1, int(right))
+            for col_idx in range(lo_c, hi_c + 1):
+                rows_by_col.setdefault(col_idx, set()).update(range(lo_r, hi_r + 1))
+        if not rows_by_col:
+            return
+        for col_idx in sorted(rows_by_col):
+            col = self.worksheet.columns[col_idx]
+            if col.metadata.get('formula') and self.auto_calculate_formulas:
+                raise ValueError('C' + str(col_idx + 1) + ' is calculated. Remove its formula or turn off automatic calculation before editing its cells.')
+        changed = False
+        for col_idx, row_set in rows_by_col.items():
+            col = self.worksheet.columns[col_idx]
+            before = list(col.values)
+            for r in row_set:
+                if 0 <= r < len(col.values):
+                    col.values[r] = None
+            self._trim_trailing_missing(col)
+            if not col.values and not col.metadata.get('formula') and col.kind == 'number':
+                col.metadata['auto_type'] = True
+            if col.values != before:
+                changed = True
+        if changed:
+            self.dirty = True
+
+    @undoable
     def clear_columns_data(self, indices):
         col_set = sorted({int(i) for i in indices})
         if not col_set or any(i < 0 or i >= len(self.worksheet.columns) for i in col_set):
             raise ValueError("Select existing columns to clear.")
         for idx in col_set:
             col = self.worksheet.columns[idx]
-            col.values = [None] * len(col.values)
+            if col.metadata.get('formula') and self.auto_calculate_formulas:
+                raise ValueError('C' + str(idx + 1) + ' is calculated. Remove its formula or turn off automatic calculation before editing its cells.')
+        owned = self.native_project is None or getattr(self.native_project, "statcraft_owned", False)
+        for idx in col_set:
+            col = self.worksheet.columns[idx]
+            if owned:
+                col.values = []
+                if not col.metadata.get('formula') and col.kind == 'number':
+                    col.metadata['auto_type'] = True
+            else:
+                col.values = [None] * len(col.values)
         self.dirty = True
 
     @undoable

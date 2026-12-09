@@ -1473,8 +1473,8 @@ class ModernWindow(QMainWindow):
         self.undo_action = self._action(edit, "Undo", self.undo, QKeySequence.StandardKey.Undo, "undo")
         self.redo_action = self._action(edit, "Redo", self.redo, QKeySequence.StandardKey.Redo, "redo")
         edit.addSeparator()
-        self.clear_action = self._action(edit, "Clear Cells", self.clear_cells, QKeySequence("Delete"), "erase")
-        self.delete_action = self._action(edit, "Delete Cells", self.delete_selected_rows, QKeySequence("Ctrl+-"), "delete")
+        self.clear_action = self._action(edit, "Clear Cells", self.clear_cells, None, "erase")
+        self.delete_action = self._action(edit, "Delete Cells", self.delete_selected_cells, QKeySequence("Delete"), "delete")
         self.cut_action = self._action(edit, "Cut Cells", self.cut_cells, QKeySequence.StandardKey.Cut, "cut")
         self.copy_action = self._action(edit, "Copy Cells", self.copy_cells, QKeySequence.StandardKey.Copy, "copy")
         self.copy_with_headers_action = self._action(edit, "Copy with Column Names", self.copy_with_column_names, QKeySequence("Ctrl+Shift+C"), "copy")
@@ -3812,6 +3812,16 @@ class ModernWindow(QMainWindow):
             if hasattr(self, "paste_toast"):
                 self.paste_toast.show_paste(len(lines), ncols, allow_header_promote=(g_row == 0 and len(lines) >= 2))
 
+    def _selected_cell_ranges(self):
+        ranges = self.table.selectedRanges()
+        start = self.page * self.PAGE_SIZE
+        if not ranges:
+            return [self._range()]
+        return [
+            (start + area.topRow(), start + area.bottomRow(), area.leftColumn(), area.rightColumn())
+            for area in ranges
+        ]
+
     def clear_cells(self):
         focused = QApplication.focusWidget()
         if self.column_names.hasFocus():
@@ -3826,24 +3836,69 @@ class ModernWindow(QMainWindow):
                 self._commit_editor()
                 self._call(lambda: self.presenter.clear_columns_data(targets))
                 return
+        if getattr(self, '_selected_rows', None):
+            rows = [r for r in sorted(self._selected_rows) if 0 <= r < self.presenter.worksheet.row_count]
+            ncols = len(self.presenter.worksheet.columns)
+            if rows and ncols > 0:
+                self._commit_editor()
+                self._call(lambda: self.presenter.clear_cells([(r, r, 0, ncols - 1) for r in rows]))
+                return
         if focused is not None and not self.table.hasFocus() and not self.table.isAncestorOf(focused):
             # When invoked from toolbar button, table may have lost focus to the toolbar
             pass
         self._commit_editor()
-        def clear():
-            first, last, left, right = self._range()
-            text = "\n".join("\t".join("" for _ in range(left, right + 1)) for _ in range(first, last + 1)) + "\n"
-            self.presenter.paste(first, left, text)
-        self._call(clear)
+        ranges = self._selected_cell_ranges()
+        self._call(lambda: self.presenter.clear_cells(ranges))
+
+    def delete_selected_cells(self):
+        focused = QApplication.focusWidget()
+        in_table = focused is self.table or (focused is not None and self.table.isAncestorOf(focused))
+        in_col_names = focused is self.column_names or (focused is not None and self.column_names.isAncestorOf(focused))
+        if isinstance(focused, QLineEdit) and not in_table and not in_col_names:
+            focused.del_()
+            return
+        if isinstance(focused, (QPlainTextEdit, QTextEdit)) and not in_table and not in_col_names:
+            focused.textCursor().deleteChar()
+            return
+        if hasattr(self, "navigator") and (self.navigator.hasFocus() or (focused is not None and self.navigator.isAncestorOf(focused))):
+            item = self.navigator.currentItem()
+            data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+            if isinstance(data, dict) and data.get("kind") == "result":
+                entry = self._workspace.entries().get(data.get("entry_key"))
+                if entry is not None:
+                    self.delete_output_entry(entry)
+            return
+        if in_col_names or getattr(self, "_name_row_active", False):
+            self._commit_editor()
+            selected = self.column_names.selectedRanges()
+            if len(selected) == 1:
+                area = selected[0]
+                self._call(lambda: self.presenter.rename_columns(area.leftColumn(), [""] * (area.rightColumn() - area.leftColumn() + 1)))
+            return
+        if getattr(self, "_selected_columns", None):
+            self.delete_selected_columns()
+            return
+        if getattr(self, "_selected_rows", None):
+            rows = [r for r in sorted(self._selected_rows) if 0 <= r < self.presenter.worksheet.row_count]
+            if rows:
+                self._commit_editor()
+                self._call(lambda: self.presenter.delete_rows(rows, None))
+            return
+        self._commit_editor()
+        ranges = self._selected_cell_ranges()
+        self._call(lambda: self.presenter.delete_cells(ranges))
 
     def delete_selected_rows(self):
         self._commit_editor()
-        first, last, left, right = self._range()
-        if self.presenter.worksheet.row_count == 0 or first >= self.presenter.worksheet.row_count:
+        if getattr(self, "_selected_rows", None):
+            rows = [r for r in sorted(self._selected_rows) if 0 <= r < self.presenter.worksheet.row_count]
+            if rows:
+                self._call(lambda: self.presenter.delete_rows(rows, None))
             return
-        rows = [r for r in range(first, min(last + 1, self.presenter.worksheet.row_count))]
-        if rows:
-            self._call(lambda: self.presenter.delete_rows(rows, range(left, right + 1)))
+        if self.presenter.worksheet.row_count == 0:
+            return
+        ranges = self._selected_cell_ranges()
+        self._call(lambda: self.presenter.delete_cells(ranges))
 
     def insert_cells_action_handler(self):
         self._commit_editor()

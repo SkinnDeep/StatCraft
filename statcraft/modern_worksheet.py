@@ -282,6 +282,14 @@ class WorksheetTable(WorksheetTableWidget):
         self.setItemDelegate(WorksheetDelegate(self, navigate))
 
     def event(self, event):
+        if event.type() == QEvent.Type.ShortcutOverride:
+            mods = event.modifiers()
+            if (
+                event.key() == Qt.Key.Key_Delete
+                and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+            ):
+                event.accept()
+                return True
         if event.type() == QEvent.Type.KeyPress:
             if event.matches(QKeySequence.StandardKey.Paste):
                 win = self.window()
@@ -421,8 +429,13 @@ class WorksheetTable(WorksheetTableWidget):
                 self.navigate(direction)
                 return True
 
-            # Task 5 & 6: Backspace clears multi-selection (Minitab ID 57632) or edits single cell; printable character type-over entry
+            # Task 5 & 6: Backspace clears multi-selection (Minitab ID 57632) or edits single cell; Delete removes cells completely; printable character type-over entry
             if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
+                if key == Qt.Key.Key_Delete:
+                    win = self.window()
+                    if hasattr(win, "delete_selected_cells"):
+                        win.delete_selected_cells()
+                        return True
                 if key == Qt.Key.Key_Backspace:
                     win = self.window()
                     ranges = self.selectedRanges()
@@ -591,6 +604,14 @@ class ColumnNamesTable(WorksheetTableWidget):
             frozen.sync_name_scroll()
 
     def event(self, event):
+        if event.type() == QEvent.Type.ShortcutOverride:
+            mods = event.modifiers()
+            if (
+                event.key() == Qt.Key.Key_Delete
+                and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+            ):
+                event.accept()
+                return True
         if event.type() == QEvent.Type.KeyPress:
             if event.matches(QKeySequence.StandardKey.Paste):
                 win = self.window()
