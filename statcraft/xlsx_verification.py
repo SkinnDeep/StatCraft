@@ -92,6 +92,18 @@ def supports(entry):
             if not isinstance(welch, dict) or welch.get('f') is None or not math.isfinite(float(welch['f'])):
                 return False
         return True
+    if action == 'fitted_line_plot':
+        return result.get('analysis') == 'fitted_line_plot' and result.get('degree') in (1, 2, 3)
+    if action == 'correlation':
+        corrs = result.get('correlations') or []
+        return result.get('method') == 'Pearson' and any(c.get('correlation') is not None for c in corrs)
+    if action == 'analyze_response_surface':
+        return (
+            result.get('analysis') == 'response_surface'
+            and params.get('block_index') is None
+            and result.get('status') != 'exact_fit'
+            and int(result.get('df_error') or 0) > 0
+        )
     return False
 
 
@@ -2490,6 +2502,397 @@ def _build_twoway_anova_workbook(presenter, entry):
     return workbook
 
 
+def _build_fitted_line_workbook(presenter, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    sheet = presenter.result_worksheet(entry)
+    resp_col = sheet.columns[int(params['response_index'])]
+    pred_col = sheet.columns[int(params['predictor_index'])]
+    degree = int(result['degree'])
+    retained = list(result['points']['row_indices'])
+    raw_y = [normalize_numeric(v) for v in resp_col.numeric_values(True)]
+    raw_x = [normalize_numeric(v) for v in pred_col.numeric_values(True)]
+    row_count = max(len(raw_y), len(raw_x))
+    _check_budget((row_count + 1) * 4 + len(retained) * (degree + 5), degree + 8, row_count)
+
+    workbook, summary, inputs, fit = _init_verification_sheets((
+        'Edit the blue values on Inputs to recalculate the polynomial fit and scatter chart.',
+        'Row inclusion is fixed to the saved analysis. Re-export to test a different set of rows.',
+        'StatCraft reference values and saved settings are snapshots. Other report statistics are outside this comparison.',
+    ))
+
+    _headers(inputs, 1, ('Worksheet row', 'In saved fit', resp_col.name, pred_col.name))
+    inputs.freeze_panes = 'C2'
+    inputs.auto_filter.ref = f'A1:D{row_count + 1}'
+    included = set(retained)
+    for index in range(row_count):
+        row = index + 2
+        inputs.append([
+            index + 1,
+            index in included,
+            raw_y[index] if index < len(raw_y) else None,
+            raw_x[index] if index < len(raw_x) else None,
+        ])
+        for cell in inputs[row][2:]:
+            cell.font = _EDITABLE_FONT
+
+    poly_names = [pred_col.name]
+    if degree >= 2:
+        poly_names.append(f'{pred_col.name}^2')
+    if degree >= 3:
+        poly_names.append(f'{pred_col.name}^3')
+    _headers(fit, 1, ('Worksheet row', resp_col.name, *poly_names, 'Fitted', 'Residual'))
+    fit.freeze_panes = 'C2'
+
+    last = len(retained) + 1
+    x_end = _column(degree + 2)
+    fitted_col, residual_col = degree + 3, degree + 4
+    fitted_letter, residual_letter = _column(fitted_col), _column(residual_col)
+    first_coef = _column(residual_col + 2)
+    last_coef = _column(residual_col + degree + 2)
+    last_slope = _column(residual_col + degree + 1)
+    _text(fit, 1, residual_col + 2, 'LINEST coefficients (reverse order, then intercept)')
+    x_range = f'C2:{x_end}{last}'
+    y_range = f'B2:B{last}'
+    linest = f'LINEST({y_range},{x_range},TRUE,TRUE)'
+    fit[f'{first_coef}2'] = ArrayFormula(f'{first_coef}2:{last_coef}2', f'=LINEST({y_range},{x_range},TRUE,FALSE)')
+    _text(fit, 4, residual_col + 1, 'Slopes in polynomial order')
+    for offset in range(degree):
+        coef_col = _column(residual_col + degree + 1 - offset)
+        fit.cell(4, residual_col + 2 + offset, f'={coef_col}2')
+
+    for row, idx in enumerate(retained, 2):
+        fit.cell(row, 1, idx + 1)
+        fit.cell(row, 2, f'=IF(ISNUMBER(Inputs!C{idx + 2}),Inputs!C{idx + 2},NA())')
+        fit.cell(row, 3, f'=IF(ISNUMBER(Inputs!D{idx + 2}),Inputs!D{idx + 2},NA())')
+        if degree >= 2:
+            fit.cell(row, 4, f'=C{row}^2')
+        if degree >= 3:
+            fit.cell(row, 5, f'=C{row}^3')
+        fit.cell(
+            row,
+            fitted_col,
+            f'=IF(Verification!$B$7="Valid",${last_coef}$2+SUMPRODUCT(C{row}:{x_end}{row},${first_coef}$4:${last_slope}$4),NA())',
+        )
+        fit.cell(row, residual_col, f'=B{row}-{fitted_letter}{row}')
+
+    expected_df = len(retained) - degree - 1
+    x_count = len(retained) * degree
+    summary['B7'] = (
+        f'=IFERROR(IF(AND(COUNT(Calculations!{x_range})={x_count},'
+        f'COUNT(Calculations!{y_range})={len(retained)},'
+        f'MAX(Calculations!{y_range})>MIN(Calculations!{y_range}),'
+        f'Calculations!{first_coef}3={expected_df}),"Valid","Check inputs"),"Check inputs")'
+    )
+    fit[f'{first_coef}3'] = f'=INDEX({linest},4,2)'
+
+    coefs = result['coefficients']
+    references = [(f"{c['term']} (Coef)", c['coef']) for c in coefs]
+    references.extend([
+        ('Residual SS', result['anova']['error']['ss']),
+        ('Residual DF', result['anova']['error']['df']),
+        ('S', result['s']),
+        ('R-squared', result['r_squared']),
+    ])
+    residuals = f'Calculations!{residual_letter}2:{residual_letter}{last}'
+    formulas = [f'Calculations!{last_coef}2'] + [
+        f'Calculations!{_column(residual_col + degree + 1 - i)}2'
+        for i in range(degree)
+    ] + [
+        f'SUMSQ({residuals})',
+        f'Calculations!{first_coef}3',
+        f'SQRT(SUMSQ({residuals})/Calculations!{first_coef}3)',
+        f'1-SUMSQ({residuals})/DEVSQ(Calculations!{y_range})',
+    ]
+    settings = [
+        ('Model type', result['model_type'].title()),
+        ('Response', resp_col.name),
+        ('Predictor', pred_col.name),
+        ('Confidence', f"{float(result['confidence']) * 100:.1f}%"),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = ScatterChart()
+    chart.title = f"{resp_col.name} vs {pred_col.name} (Observed & Fitted)"
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = pred_col.name
+    chart.y_axis.title = resp_col.name
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.scatterStyle = 'marker'
+    chart.width, chart.height = 17, 9
+    x_ref = Reference(fit, min_col=3, min_row=2, max_row=last)
+    y_obs_ref = Reference(fit, min_col=2, min_row=2, max_row=last)
+    y_fit_ref = Reference(fit, min_col=fitted_col, min_row=2, max_row=last)
+    s_obs = Series(y_obs_ref, x_ref, title='Observed')
+    s_obs.marker.symbol = 'circle'
+    s_obs.marker.size = 5
+    s_obs.marker.graphicalProperties.solidFill = '25729C'
+    s_obs.graphicalProperties.line.noFill = True
+    s_fit = Series(y_fit_ref, x_ref, title='Fitted')
+    s_fit.marker.symbol = 'diamond'
+    s_fit.marker.size = 4
+    s_fit.marker.graphicalProperties.solidFill = 'C0392B'
+    s_fit.graphicalProperties.line.noFill = True
+    chart.series.append(s_obs)
+    chart.series.append(s_fit)
+    summary.add_chart(chart, 'G6')
+    return workbook
+
+
+def _build_correlation_workbook(presenter, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    sheet = presenter.result_worksheet(entry)
+    indices = list(params.get('indices') or [])
+    missing = str(params.get('missing', 'Pairwise'))
+    cols = [sheet.columns[i] for i in indices]
+    names = [c.name for c in cols]
+    raw = [[normalize_numeric(v) for v in c.numeric_values(True)] for c in cols]
+    row_count = max((len(v) for v in raw), default=0)
+    valid_records = [rec for rec in (result.get('correlations') or []) if rec.get('correlation') is not None]
+    _check_budget((row_count + 1) * (len(cols) + 2 + 2 * len(valid_records)), 2 * len(valid_records) + 4, row_count)
+
+    workbook, summary, inputs, calc = _init_verification_sheets((
+        'Edit the blue values on Inputs to recalculate Pearson correlations and two-sided P-values.',
+        'Row membership follows the saved missing-data policy (Pairwise or Listwise).',
+        'StatCraft reference values and saved settings are snapshots. Other report statistics are outside this comparison.',
+    ))
+
+    _headers(inputs, 1, ('Worksheet row', 'All complete', *names))
+    inputs.freeze_panes = 'C2'
+    inputs.auto_filter.ref = f'A1:{_column(len(cols) + 2)}{row_count + 1}'
+    for index in range(row_count):
+        row = index + 2
+        row_vals = [vals[index] if index < len(vals) else None for vals in raw]
+        all_ok = all(v is not None for v in row_vals)
+        inputs.append([index + 1, all_ok, *row_vals])
+        for cell in inputs[row][2:]:
+            cell.font = _EDITABLE_FONT
+
+    name_to_input_col = {name: _column(i + 3) for i, name in enumerate(names)}
+    calc_headers = ['Worksheet row']
+    for rec in valid_records:
+        calc_headers.extend([f"{rec['variable_1']} ({rec['variable_2']})", f"{rec['variable_2']} ({rec['variable_1']})"])
+    _headers(calc, 1, calc_headers)
+    calc.freeze_panes = 'B2'
+
+    for r_idx in range(row_count):
+        row = r_idx + 2
+        calc.cell(row, 1, r_idx + 1)
+        for p_idx, rec in enumerate(valid_records):
+            c1 = name_to_input_col[rec['variable_1']]
+            c2 = name_to_input_col[rec['variable_2']]
+            dst1 = 2 + 2 * p_idx
+            dst2 = dst1 + 1
+            if missing == 'Listwise':
+                cond = ','.join(f'ISNUMBER(Inputs!{name_to_input_col[n]}{row})' for n in names)
+            else:
+                cond = f'ISNUMBER(Inputs!{c1}{row}),ISNUMBER(Inputs!{c2}{row})'
+            calc.cell(row, dst1, f'=IF(AND({cond}),Inputs!{c1}{row},"")')
+            calc.cell(row, dst2, f'=IF(AND({cond}),Inputs!{c2}{row},"")')
+
+    last_row = row_count + 1
+    stat_col_start = 2 + 2 * len(valid_records) + 1
+    _text(calc, 1, stat_col_start, 'Pair')
+    _text(calc, 1, stat_col_start + 1, 'N')
+    _text(calc, 1, stat_col_start + 2, 'r')
+    _text(calc, 1, stat_col_start + 3, 't')
+    _text(calc, 1, stat_col_start + 4, 'P-Value')
+
+    references = []
+    formulas = []
+    valid_checks = []
+    for p_idx, rec in enumerate(valid_records):
+        s_row = p_idx + 2
+        l1 = _column(2 + 2 * p_idx)
+        l2 = _column(3 + 2 * p_idx)
+        rng1 = f'{l1}2:{l1}{last_row}'
+        rng2 = f'{l2}2:{l2}{last_row}'
+        n_cell = f'{_column(stat_col_start + 1)}{s_row}'
+        r_cell = f'{_column(stat_col_start + 2)}{s_row}'
+        t_cell = f'{_column(stat_col_start + 3)}{s_row}'
+        p_cell = f'{_column(stat_col_start + 4)}{s_row}'
+        _text(calc, s_row, stat_col_start, f"{rec['variable_1']} / {rec['variable_2']}")
+        calc[n_cell] = f'=COUNT({rng1})'
+        calc[r_cell] = f'=CORREL({rng1},{rng2})'
+        calc[t_cell] = f'=IF(ABS({r_cell})>=1,0,ABS({r_cell})*SQRT(({n_cell}-2)/(1-{r_cell}^2)))'
+        calc[p_cell] = f'=IF(ABS({r_cell})>=1,0,BETADIST(({n_cell}-2)/(({n_cell}-2)+{t_cell}^2),({n_cell}-2)/2,0.5))'
+        valid_checks.append(f'AND(Calculations!{n_cell}>=3,ISNUMBER(Calculations!{r_cell}))')
+
+        pair_label = f"{rec['variable_1']} vs {rec['variable_2']}"
+        references.append((f'{pair_label} (r)', rec['correlation']))
+        formulas.append(f'Calculations!{r_cell}')
+        references.append((f'{pair_label} (P-Value)', rec['p_value']))
+        formulas.append(f'Calculations!{p_cell}')
+
+    summary['B7'] = f'=IFERROR(IF(AND({",".join(valid_checks)}),"Valid","Check inputs"),"Check inputs")'
+    settings = [
+        ('Method', result.get('method', 'Pearson')),
+        ('Missing Policy', missing),
+        ('Variables', ', '.join(names)),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = BarChart()
+    chart.type = 'bar'
+    chart.title = 'Pairwise Pearson Correlations'
+    chart.y_axis.axPos = 'b'
+    chart.y_axis.title = 'Pearson r'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.legend = None
+    chart.width = 17
+    chart.height = max(8, min(20, len(valid_records) * 1.4 + 4))
+    chart.add_data(Reference(calc, min_col=stat_col_start + 2, min_row=2, max_row=1 + len(valid_records)))
+    chart.set_categories(Reference(calc, min_col=stat_col_start, min_row=2, max_row=1 + len(valid_records)))
+    chart.series[0].graphicalProperties.solidFill = '25729C'
+    summary.add_chart(chart, 'G6')
+    return workbook
+
+
+def _build_rsm_workbook(presenter, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    sheet = presenter.result_worksheet(entry)
+    resp_idx = int(params['response_index'])
+    factor_indices = list(params['factor_indices'])
+    codes = result['coding_information']
+    terms = result['terms']
+    retained = list(result['row_indices'])
+
+    resp_col = sheet.columns[resp_idx]
+    f_cols = [sheet.columns[i] for i in factor_indices]
+    all_cols = [resp_col, *f_cols]
+    raw = [[normalize_numeric(v) for v in col.numeric_values(True)] for col in all_cols]
+    row_count = max((len(v) for v in raw), default=0)
+    k = len(f_cols)
+    p_terms = len(terms)
+    _check_budget((row_count + 1) * (k + 3) + len(retained) * (k + p_terms + 6), k + p_terms + 8, row_count)
+
+    workbook, summary, inputs, fit = _init_verification_sheets((
+        'Edit the blue values on Inputs to recalculate coded Response Surface regression.',
+        'Row inclusion and coding centers/half-ranges are fixed to the saved analysis.',
+        'StatCraft reference values and saved settings are snapshots. Other report statistics are outside this comparison.',
+    ))
+
+    _headers(inputs, 1, ('Worksheet row', 'In saved fit', *(c.name for c in all_cols)))
+    inputs.freeze_panes = 'C2'
+    inputs.auto_filter.ref = f'A1:{_column(k + 3)}{row_count + 1}'
+    included = set(retained)
+    for index in range(row_count):
+        row = index + 2
+        inputs.append([
+            index + 1,
+            index in included,
+            *(vals[index] if index < len(vals) else None for vals in raw),
+        ])
+        for cell in inputs[row][2:]:
+            cell.font = _EDITABLE_FONT
+
+    coef_names = [c['name'] for c in result['coefficients']]
+    coded_headers = [f'z_{c.name}' for c in f_cols]
+    _headers(fit, 1, ('Worksheet row', resp_col.name, *coef_names[1:], 'Fitted', 'Residual', *coded_headers))
+    fit.freeze_panes = 'C2'
+
+    last = len(retained) + 1
+    x_end = _column(p_terms + 2)
+    fitted_col, residual_col = p_terms + 3, p_terms + 4
+    fitted_letter, residual_letter = _column(fitted_col), _column(residual_col)
+    coded_start_col = residual_col + 1
+
+    # Write coding parameters at top-right of Calculations
+    linest_col = coded_start_col + k + 1
+    first_coef = _column(linest_col)
+    last_coef = _column(linest_col + p_terms)
+    last_slope = _column(linest_col + p_terms - 1)
+    _text(fit, 1, linest_col, 'LINEST coefficients (reverse order, then intercept)')
+    x_range = f'C2:{x_end}{last}'
+    y_range = f'B2:B{last}'
+    linest = f'LINEST({y_range},{x_range},TRUE,TRUE)'
+    fit[f'{first_coef}2'] = ArrayFormula(f'{first_coef}2:{last_coef}2', f'=LINEST({y_range},{x_range},TRUE,FALSE)')
+    _text(fit, 4, linest_col - 1, 'Slopes in term order')
+    for offset in range(p_terms):
+        coef_c = _column(linest_col + p_terms - 1 - offset)
+        fit.cell(4, linest_col + offset, f'={coef_c}2')
+
+    for row, r_idx in enumerate(retained, 2):
+        fit.cell(row, 1, r_idx + 1)
+        fit.cell(row, 2, f'=IF(ISNUMBER(Inputs!C{r_idx + 2}),Inputs!C{r_idx + 2},NA())')
+        for f_i, code in enumerate(codes):
+            src = f'Inputs!{_column(f_i + 4)}{r_idx + 2}'
+            center = repr(float(code['center']))
+            half = repr(float(code['half_range']))
+            fit.cell(row, coded_start_col + f_i, f'=IF(ISNUMBER({src}),({src}-({center}))/({half}),NA())')
+        for t_i, term in enumerate(terms):
+            factors_expr = '*'.join(f'{_column(coded_start_col + idx)}{row}' for idx in term)
+            fit.cell(row, 3 + t_i, f'={factors_expr}')
+        fit.cell(
+            row,
+            fitted_col,
+            f'=IF(Verification!$B$7="Valid",${last_coef}$2+SUMPRODUCT(C{row}:{x_end}{row},${first_coef}$4:${last_slope}$4),NA())',
+        )
+        fit.cell(row, residual_col, f'=B{row}-{fitted_letter}{row}')
+
+    expected_df = len(retained) - p_terms - 1
+    x_count = len(retained) * p_terms
+    summary['B7'] = (
+        f'=IFERROR(IF(AND(COUNT(Calculations!{x_range})={x_count},'
+        f'COUNT(Calculations!{y_range})={len(retained)},'
+        f'MAX(Calculations!{y_range})>MIN(Calculations!{y_range}),'
+        f'Calculations!{first_coef}3={expected_df}),"Valid","Check inputs"),"Check inputs")'
+    )
+    fit[f'{first_coef}3'] = f'=INDEX({linest},4,2)'
+
+    references = [(c['name'], c['estimate']) for c in result['coefficients']]
+    references.extend([
+        ('Residual SS', result['ss_error']),
+        ('Residual DF', result['df_error']),
+        ('Residual StDev (S)', result['residual_stdev']),
+        ('R-squared', result['r_squared']),
+        ('Adjusted R-squared', result['adjusted_r_squared']),
+    ])
+    residuals = f'Calculations!{residual_letter}2:{residual_letter}{last}'
+    formulas = [f'Calculations!{last_coef}2'] + [
+        f'Calculations!{_column(linest_col + p_terms - 1 - i)}2'
+        for i in range(p_terms)
+    ] + [
+        f'SUMSQ({residuals})',
+        f'Calculations!{first_coef}3',
+        f'SQRT(SUMSQ({residuals})/Calculations!{first_coef}3)',
+        f'1-SUMSQ({residuals})/DEVSQ(Calculations!{y_range})',
+        f'1-(SUMSQ({residuals})/Calculations!{first_coef}3)/(DEVSQ(Calculations!{y_range})/({len(retained)}-1))',
+    ]
+    settings = [
+        ('Response', resp_col.name),
+        ('Factors', ', '.join(c.name for c in f_cols)),
+        ('Coding', result.get('coding', 'coded')),
+    ]
+    _populate_verification_table(summary, references, formulas, settings)
+
+    chart = ScatterChart()
+    chart.title = 'Residuals versus fitted values'
+    chart.x_axis.axPos = 'b'
+    chart.x_axis.title = 'Fitted value'
+    chart.y_axis.title = 'Residual'
+    _style_chart_axis(chart.x_axis)
+    _style_chart_axis(chart.y_axis)
+    chart.scatterStyle = 'marker'
+    chart.legend = None
+    chart.width, chart.height = 17, 9
+    x = Reference(fit, min_col=fitted_col, min_row=2, max_row=last)
+    y = Reference(fit, min_col=residual_col, min_row=2, max_row=last)
+    series = Series(y, x, title='Residuals')
+    series.marker.symbol = 'circle'
+    series.marker.size = 5
+    series.marker.graphicalProperties.solidFill = '25729C'
+    series.marker.graphicalProperties.line.solidFill = '25729C'
+    series.graphicalProperties.line.noFill = True
+    chart.series.append(series)
+    summary.add_chart(chart, 'G6')
+    return workbook
+
+
 def build_workbook(presenter, entry):
     """Build an editable workbook with fixed membership of the originally analyzed rows."""
     if isinstance(entry, dict) and entry.get('recipe', {}).get('action') == 'attribute_control_chart':
@@ -2509,6 +2912,7 @@ def build_workbook(presenter, entry):
     if not supports(entry):
         raise ValueError(
             'Excel verification supports continuous main-effects regression, two-level factorial DOE, '
+            'unblocked Response Surface Regression, Fitted Line Plot, Pearson Correlation, '
             'I-MR, Xbar-R/S, Attribute (P/NP/C/U), Normal Capability, Crossed Gage R&R, '
             'One-Sample t, Two-Sample t, Paired t, One-Way ANOVA, and balanced Two-Way ANOVA.'
         )
@@ -2536,6 +2940,12 @@ def build_workbook(presenter, entry):
         return _build_paired_t_workbook(presenter, entry)
     if action == 'twoway_anova':
         return _build_twoway_anova_workbook(presenter, entry)
+    if action == 'fitted_line_plot':
+        return _build_fitted_line_workbook(presenter, entry)
+    if action == 'correlation':
+        return _build_correlation_workbook(presenter, entry)
+    if action == 'analyze_response_surface':
+        return _build_rsm_workbook(presenter, entry)
     return _build_ols_workbook(presenter, entry)
 
 

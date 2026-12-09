@@ -15,12 +15,15 @@ SUPPORTED = {
     'imr_chart',
     'subgroup_control_chart',
     'attribute_control_chart',
+    'time_weighted_control_chart',
     'normal_capability',
     'gage_rr',
     'two_sample_t',
     'oneway_anova',
     'one_sample_t',
     'paired_t',
+    'correlation',
+    'fitted_line_plot',
 }
 
 
@@ -88,6 +91,14 @@ def supports(entry):
             if not isinstance(welch, dict) or welch.get('f') is None or not math.isfinite(float(welch['f'])):
                 return False
         return True
+    if action == 'correlation':
+        corrs = result.get('correlations') or []
+        return any(c.get('correlation') is not None for c in corrs)
+    if action == 'fitted_line_plot':
+        return result.get('analysis') == 'fitted_line_plot' and result.get('degree') in (1, 2, 3)
+    if action == 'time_weighted_control_chart':
+        ct = str(result.get('chart_type', '')).upper()
+        return result.get('analysis') == 'time_weighted_control' and ct in ('EWMA', 'CUSUM')
     return True
 
 
@@ -98,6 +109,7 @@ def tab_name(entry):
         'imr_chart': 'Verify_IMR.R',
         'subgroup_control_chart': 'Verify_Subgroup.R',
         'attribute_control_chart': 'Verify_Attribute.R',
+        'time_weighted_control_chart': 'Verify_TimeWeighted.R',
         'normal_capability': 'Verify_Capability.R',
         'gage_rr': 'Verify_GageRR.R',
         'two_sample_t': 'Verify_TwoSampleT.R',
@@ -106,6 +118,8 @@ def tab_name(entry):
         'paired_t': 'Verify_PairedT.R',
         'analyze_response_surface': 'Verify_RSM.R',
         'twoway_anova': 'Verify_TwoWayANOVA.R',
+        'correlation': 'Verify_Correlation.R',
+        'fitted_line_plot': 'Verify_FittedLine.R',
     }.get(action, 'Verify_OLS.R')
 
 
@@ -2354,14 +2368,422 @@ par(old)
 """
 
 
+def _num_vector(values):
+    return 'c(' + ', '.join(_r_num(v) for v in values) + ')'
+
+
+def _build_correlation_script(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    indices = list(params.get('indices') or [])
+    method = str(result.get('method', params.get('method', 'Pearson')))
+    missing = str(params.get('missing', 'Pairwise'))
+    confidence = float(result.get('confidence', params.get('confidence', 0.95)))
+
+    cols = [sheet.columns[i] for i in indices]
+    col_names = [c.name for c in cols]
+    raw_cols = [[normalize_numeric(v) for v in c.numeric_values(True)] for c in cols]
+    max_len = max((len(c) for c in raw_cols), default=0)
+    padded = [c + [None] * (max_len - len(c)) for c in raw_cols]
+
+    col_defs = '\n'.join(f'x_{i + 1} <- {_num_vector(vals)}' for i, vals in enumerate(padded))
+    df_cols = ', '.join(f'x_{i + 1}' for i in range(len(padded)))
+
+    name_to_idx = {name: i + 1 for i, name in enumerate(col_names)}
+    valid_records = [rec for rec in (result.get('correlations') or []) if rec.get('correlation') is not None]
+    if not valid_records:
+        raise ValueError('Correlation verification requires at least one valid pair.')
+
+    lines = [
+        f'# Self-contained base-R verification for StatCraft {method} Correlation',
+        '# Requires base R only (no external CRAN packages).',
+        '',
+        col_defs,
+        f'df_all <- data.frame({df_cols})',
+        f'colnames(df_all) <- {_r_str_vector(col_names)}',
+    ]
+    if missing == 'Listwise':
+        lines.append('df_use <- df_all[complete.cases(df_all), , drop = FALSE]')
+    else:
+        lines.append('df_use <- df_all')
+
+    metrics = []
+    actual_exprs = []
+    lines.append('')
+    for idx, rec in enumerate(valid_records, 1):
+        v1, v2 = rec['variable_1'], rec['variable_2']
+        i1, i2 = name_to_idx[v1], name_to_idx[v2]
+        pair_label = f'{v1} vs {v2}'
+        lines.append(f'ok_{idx} <- complete.cases(df_use[, c({i1}L, {i2}L)])')
+        lines.append(f'x1_{idx} <- df_use[ok_{idx}, {i1}L]')
+        lines.append(f'x2_{idx} <- df_use[ok_{idx}, {i2}L]')
+        if method == 'Pearson':
+            lines.append(f'ct_{idx} <- cor.test(x1_{idx}, x2_{idx}, method = "pearson", conf.level = {repr(confidence)})')
+            lines.append(f'r_{idx} <- unname(ct_{idx}$estimate)')
+            lines.append(f'p_{idx} <- ct_{idx}$p.value')
+            lines.append(f'ci_lo_{idx} <- ct_{idx}$conf.int[1L]')
+            lines.append(f'ci_hi_{idx} <- ct_{idx}$conf.int[2L]')
+            metrics.extend([
+                (f'{pair_label} (r)', rec['correlation']),
+                (f'{pair_label} (P-Value)', rec['p_value']),
+                (f'{pair_label} (CI Low)', rec['ci_low']),
+                (f'{pair_label} (CI High)', rec['ci_high']),
+            ])
+            actual_exprs.extend([f'r_{idx}', f'p_{idx}', f'ci_lo_{idx}', f'ci_hi_{idx}'])
+        else:
+            lines.append(f'ct_{idx} <- cor.test(x1_{idx}, x2_{idx}, method = "spearman", exact = FALSE)')
+            lines.append(f'r_{idx} <- unname(ct_{idx}$estimate)')
+            lines.append(f'n_{idx} <- length(x1_{idx})')
+            # Match SciPy spearmanr two-sided t-approximation p-value
+            lines.append(f't_{idx} <- r_{idx} * sqrt((n_{idx} - 2) / (1 - r_{idx}^2))')
+            lines.append(f'p_{idx} <- if (abs(r_{idx}) >= 1) 0.0 else 2 * pt(-abs(t_{idx}), df = n_{idx} - 2)')
+            metrics.extend([
+                (f'{pair_label} (rho)', rec['correlation']),
+                (f'{pair_label} (P-Value)', rec['p_value']),
+            ])
+            actual_exprs.extend([f'r_{idx}', f'p_{idx}'])
+
+    lines.extend([
+        '',
+        'expected <- ' + _vector([val for _, val in metrics]),
+        'actual <- c(' + ', '.join(actual_exprs) + ')',
+        'difference <- abs(actual - expected)',
+        'matches <- difference <= 1e-6',
+        'comparison <- data.frame(',
+        '  Metric = ' + _r_str_vector([label for label, _ in metrics]) + ',',
+        '  StatCraft = expected, R = actual, Difference = difference, WithinTolerance = matches',
+        ')',
+        'print(comparison, row.names = FALSE, digits = 10)',
+        'cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")',
+        '',
+        f'pairs(df_use, main = {json.dumps(f"{method} Correlation Matrix", ensure_ascii=False)}, pch = 19, col = "#25729C")',
+    ])
+    return '\n'.join(lines) + '\n'
+
+
+def _build_fitted_line_script(sheet, entry):
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    resp_idx = int(params['response_index'])
+    pred_idx = int(params['predictor_index'])
+    degree = int(result['degree'])
+    confidence = float(result.get('confidence', params.get('confidence', 0.95)))
+
+    resp_col = sheet.columns[resp_idx]
+    pred_col = sheet.columns[pred_idx]
+    x_vals, y_vals = [], []
+    for xv, yv in zip(pred_col.values, resp_col.values):
+        nx = normalize_numeric(xv)
+        ny = normalize_numeric(yv)
+        if nx is not None and ny is not None:
+            x_vals.append(float(nx))
+            y_vals.append(float(ny))
+
+    coefs = result['coefficients']
+    anova_reg = result['anova']['regression']
+    metrics = []
+    actual_exprs = []
+    for i, c in enumerate(coefs):
+        metrics.append((f"{c['term']} (Coef)", c['coef']))
+        metrics.append((f"{c['term']} (SE)", c['se_coef']))
+        actual_exprs.append(f'unname(coef(fit))[{i + 1}L]')
+        actual_exprs.append(f'unname(coef(sm)[{i + 1}L, 2L])')
+
+    metrics.extend([
+        ('S', result['s']),
+        ('R-sq', result['r_squared']),
+        ('R-sq(adj)', result['r_squared_adj']),
+        ('Regression SS', anova_reg['ss']),
+        ('Regression F', anova_reg['f']),
+        ('Regression P', anova_reg['p']),
+        ('Error SS', result['anova']['error']['ss']),
+    ])
+    actual_exprs.extend([
+        'sm$sigma',
+        'sm$r.squared',
+        'sm$adj.r.squared',
+        'reg_ss',
+        'reg_f',
+        'reg_p',
+        'deviance(fit)',
+    ])
+
+    return f"""# Self-contained base-R verification for StatCraft Fitted Line Plot (degree = {degree})
+# Requires base R only (no external CRAN packages).
+
+x <- {_vector(x_vals)}
+y <- {_vector(y_vals)}
+fit <- lm(y ~ poly(x, {degree}L, raw = TRUE))
+sm <- summary(fit)
+av <- anova(fit)
+reg_ss <- av[1L, "Sum Sq"]
+reg_ms <- reg_ss / {degree}L
+reg_f <- reg_ms / (sm$sigma^2)
+reg_p <- pf(reg_f, {degree}L, df.residual(fit), lower.tail = FALSE)
+print(sm)
+
+expected <- {_vector([val for _, val in metrics])}
+actual <- c({', '.join(actual_exprs)})
+difference <- abs(actual - expected)
+matches <- difference <= 1e-6
+comparison <- data.frame(
+  Metric = {_r_str_vector([label for label, _ in metrics])},
+  StatCraft = expected, R = actual, Difference = difference, WithinTolerance = matches
+)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+grid_x <- seq(min(x), max(x), length.out = 120L)
+pred_ci <- predict(fit, newdata = data.frame(x = grid_x), interval = "confidence", level = {repr(confidence)})
+pred_pi <- predict(fit, newdata = data.frame(x = grid_x), interval = "prediction", level = {repr(confidence)})
+ylim <- range(c(y, pred_pi[, "lwr"], pred_pi[, "upr"]), finite = TRUE)
+plot(x, y, pch = 19, col = "#25729C", ylim = ylim,
+     xlab = {json.dumps(pred_col.name, ensure_ascii=False)},
+     ylab = {json.dumps(resp_col.name, ensure_ascii=False)},
+     main = paste("Fitted Line Plot:", {json.dumps(resp_col.name, ensure_ascii=False)}, "vs", {json.dumps(pred_col.name, ensure_ascii=False)}))
+lines(grid_x, pred_ci[, "fit"], col = "#C0392B", lwd = 2)
+lines(grid_x, pred_ci[, "lwr"], col = "#2E8B57", lty = 2)
+lines(grid_x, pred_ci[, "upr"], col = "#2E8B57", lty = 2)
+lines(grid_x, pred_pi[, "lwr"], col = "#7F8C8D", lty = 3)
+lines(grid_x, pred_pi[, "upr"], col = "#7F8C8D", lty = 3)
+"""
+
+
+def _build_time_weighted_script(sheet, entry):
+    from .time_weighted_control_engine import organize_subgroups
+
+    params = entry.get('recipe', {}).get('parameters', {})
+    result = entry.get('result', {})
+    settings = params.get('settings') or {}
+    chart_type = str(result.get('chart_type', 'EWMA')).upper()
+    cols = settings.get('columns') or []
+    arranged_mode = int(settings.get('arranged_mode', 0))
+    subgroup_spec = settings.get('subgroup_spec', 1)
+
+    def _get_vals(name_or_idx):
+        if isinstance(name_or_idx, int) and 0 <= name_or_idx < len(sheet.columns):
+            return sheet.columns[name_or_idx].values
+        for col in sheet.columns:
+            if col.name == name_or_idx:
+                return col.values
+        return []
+
+    if arranged_mode == 1:
+        subgroups, sizes = organize_subgroups(
+            data=[],
+            rows_are_subgroups=True,
+            data_columns=[_get_vals(c) for c in cols],
+        )
+    else:
+        subgroups, sizes = organize_subgroups(
+            data=_get_vals(cols[0]),
+            subgroup_size=subgroup_spec,
+        )
+
+    omit = set(int(x) for x in (result.get('omit_subgroups') or []))
+    method = str(result.get('estimation_method', 'pooled_stdev')).lower()
+    hist_mean = result.get('historical_mean') if chart_type == 'EWMA' else None
+    hist_sigma = result.get('historical_sigma')
+    tgt_opt = (settings.get('options') or {}).get('target', settings.get('target'))
+
+    subgroup_r = ',\n  '.join(_vector(g) for g in subgroups)
+    omit_r = 'c(' + ', '.join(f'{i}L' for i in sorted(omit)) + ')' if omit else 'integer(0)'
+    d2_2 = float(_sub_d2(2))
+    disp_sizes = [len(g) for i, g in enumerate(subgroups) if (i + 1) not in omit and len(g) >= 2]
+    avg_n = max(2, min(50, int(round(sum(disp_sizes) / len(disp_sizes))))) if disp_sizes else 2
+    d2_avg = float(_sub_d2(avg_n))
+
+    sigma_block = f"""c4_fn <- function(m) sqrt(2 / (m - 1)) * exp(lgamma(m / 2) - lgamma((m - 1) / 2))
+included <- which(!(seq_along(subgroups) %in% omit_idx) & sizes >= 1L)
+if (length(included) == 0L) included <- seq_along(subgroups)
+if (all(sizes[included] == 1L)) {{
+  vals1 <- vapply(subgroups[included], function(g) g[1L], numeric(1))
+  sigma_est <- if (length(vals1) < 2L) 1.0 else mean(abs(diff(vals1))) / {repr(d2_2)}
+}} else {{
+  disp_idx <- included[sizes[included] >= 2L]
+  if (length(disp_idx) == 0L) {{
+    sigma_est <- if (length(included) > 1L) sd(means[included]) else 1.0
+  }} else if ({json.dumps(method)} == "rbar") {{
+    rbar <- mean(vapply(subgroups[disp_idx], function(g) diff(range(g)), numeric(1)))
+    sigma_est <- rbar / {repr(d2_avg)}
+  }} else if ({json.dumps(method)} == "sbar") {{
+    sbar <- mean(vapply(subgroups[disp_idx], sd, numeric(1)))
+    sigma_est <- sbar / c4_fn({avg_n}L)
+  }} else {{
+    sum_ss <- sum(vapply(subgroups[disp_idx], function(g) (length(g) - 1L) * var(g), numeric(1)))
+    total_df <- sum(sizes[disp_idx] - 1L)
+    sigma_est <- if (total_df > 0L) sqrt(sum_ss / total_df) / c4_fn(total_df + 1L) else 1.0
+  }}
+}}
+if (!is.finite(sigma_est) || sigma_est <= 0) sigma_est <- 1.0"""
+
+    if hist_sigma is not None and float(hist_sigma) > 0:
+        sigma_init = f'sigma_est <- {repr(float(hist_sigma))}'
+    else:
+        sigma_init = sigma_block
+
+    if chart_type == 'EWMA':
+        lam = float(result['weight'])
+        k_sig = float(result['k_sigma'])
+        cl_init = (
+            f'cl <- {repr(float(hist_mean))}'
+            if hist_mean is not None
+            else 'cl <- sum(sizes[included] * means[included]) / sum(sizes[included])'
+        )
+        metrics = [
+            ('Center Line', result['center_line']),
+            ('Sigma', result['sigma']),
+        ]
+        actual_exprs = ['cl', 'sigma_est']
+        for i, (zv, uv, lv) in enumerate(zip(result['values'], result['ucl'], result['lcl']), 1):
+            metrics.extend([
+                (f'EWMA[{i}]', zv),
+                (f'UCL[{i}]', uv),
+                (f'LCL[{i}]', lv),
+            ])
+            actual_exprs.extend([f'z_vals[{i}L]', f'ucl_vals[{i}L]', f'lcl_vals[{i}L]'])
+
+        return f"""# Self-contained base-R verification for StatCraft EWMA Control Chart
+# Requires base R only (no external CRAN packages).
+
+subgroups <- list(
+  {subgroup_r}
+)
+sizes <- lengths(subgroups)
+means <- vapply(subgroups, mean, numeric(1))
+omit_idx <- {omit_r}
+included <- which(!(seq_along(subgroups) %in% omit_idx) & sizes >= 1L)
+if (length(included) == 0L) included <- seq_along(subgroups)
+{cl_init}
+{sigma_init}
+
+lam <- {repr(lam)}
+k_sigma <- {repr(k_sig)}
+m <- length(subgroups)
+z_vals <- numeric(m)
+ucl_vals <- numeric(m)
+lcl_vals <- numeric(m)
+prev_z <- cl
+cum_term <- 0.0
+for (i in seq_len(m)) {{
+  ni <- max(1L, sizes[i])
+  prev_z <- lam * means[i] + (1.0 - lam) * prev_z
+  z_vals[i] <- prev_z
+  cum_term <- (1.0 - lam)^2 * cum_term + (lam^2) / ni
+  se_z <- sqrt(max(0.0, (sigma_est^2) * cum_term))
+  ucl_vals[i] <- cl + k_sigma * se_z
+  lcl_vals[i] <- cl - k_sigma * se_z
+}}
+
+expected <- {_vector([v for _, v in metrics])}
+actual <- c({', '.join(actual_exprs)})
+difference <- abs(actual - expected)
+matches <- difference <= 1e-6
+comparison <- data.frame(
+  Metric = {_r_str_vector([k for k, _ in metrics])},
+  StatCraft = expected, R = actual, Difference = difference, WithinTolerance = matches
+)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+ylim <- range(c(z_vals, ucl_vals, lcl_vals), finite = TRUE)
+plot(seq_len(m), z_vals, type = "o", pch = 19, col = "#25729C", ylim = ylim,
+     xlab = "Subgroup", ylab = "EWMA", main = "EWMA Control Chart")
+abline(h = cl, col = "#2E8B57", lwd = 1.5)
+lines(seq_len(m), ucl_vals, col = "#C0392B", lty = 2, type = "s")
+lines(seq_len(m), lcl_vals, col = "#C0392B", lty = 2, type = "s")
+"""
+
+    # CUSUM
+    h_val = float(result['h'])
+    k_val = float(result['k'])
+    use_fir = bool(result.get('use_fir', False))
+    fir_val = float(result.get('fir', 0.0))
+    reset_ooc = bool(result.get('reset', False))
+    target_init = (
+        f'target_val <- {repr(float(tgt_opt))}'
+        if tgt_opt is not None
+        else 'target_val <- sum(sizes[included] * means[included]) / sum(sizes[included])'
+    )
+    metrics = [
+        ('Target', result['target']),
+        ('Sigma', result['sigma']),
+    ]
+    actual_exprs = ['target_val', 'sigma_est']
+    for i, (cp, cm) in enumerate(zip(result['c_plus'], result['c_minus']), 1):
+        metrics.extend([(f'C+[{i}]', cp), (f'C-[{i}]', cm)])
+        actual_exprs.extend([f'c_plus[{i}L]', f'c_minus[{i}L]'])
+
+    return f"""# Self-contained base-R verification for StatCraft Tabular CUSUM Control Chart
+# Requires base R only (no external CRAN packages).
+
+subgroups <- list(
+  {subgroup_r}
+)
+sizes <- lengths(subgroups)
+means <- vapply(subgroups, mean, numeric(1))
+omit_idx <- {omit_r}
+included <- which(!(seq_along(subgroups) %in% omit_idx) & sizes >= 1L)
+if (length(included) == 0L) included <- seq_along(subgroups)
+{target_init}
+{sigma_init}
+
+h_val <- {repr(h_val)}
+k_val <- {repr(k_val)}
+use_fir <- {'TRUE' if use_fir else 'FALSE'}
+fir_val <- {repr(fir_val)}
+reset_ooc <- {'TRUE' if reset_ooc else 'FALSE'}
+
+m <- length(subgroups)
+c_plus <- numeric(m)
+c_minus <- numeric(m)
+prev_cp <- if (use_fir) fir_val else 0.0
+prev_cm <- if (use_fir) fir_val else 0.0
+for (i in seq_len(m)) {{
+  ni <- max(1L, sizes[i])
+  se_i <- sigma_est / sqrt(ni)
+  yi <- (means[i] - target_val) / se_i
+  cp <- max(0.0, yi - k_val + prev_cp)
+  cm <- max(0.0, -yi - k_val + prev_cm)
+  c_plus[i] <- cp
+  c_minus[i] <- cm
+  if ((cp > h_val || cm > h_val) && reset_ooc) {{
+    prev_cp <- if (use_fir) fir_val else 0.0
+    prev_cm <- if (use_fir) fir_val else 0.0
+  }} else {{
+    prev_cp <- cp
+    prev_cm <- cm
+  }}
+}}
+
+expected <- {_vector([v for _, v in metrics])}
+actual <- c({', '.join(actual_exprs)})
+difference <- abs(actual - expected)
+matches <- difference <= 1e-6
+comparison <- data.frame(
+  Metric = {_r_str_vector([k for k, _ in metrics])},
+  StatCraft = expected, R = actual, Difference = difference, WithinTolerance = matches
+)
+print(comparison, row.names = FALSE, digits = 10)
+cat(if (all(matches)) "Verification: PASS\\n" else "Verification: DIFFERENCES FOUND\\n")
+
+ylim <- range(c(c_plus, -c_minus, h_val, -h_val), finite = TRUE)
+plot(seq_len(m), c_plus, type = "o", pch = 19, col = "#25729C", ylim = ylim,
+     xlab = "Subgroup", ylab = "CUSUM", main = "Tabular CUSUM Chart")
+lines(seq_len(m), -c_minus, type = "o", pch = 17, col = "#8E44AD")
+abline(h = c(h_val, -h_val), col = "#C0392B", lty = 2)
+abline(h = 0, col = "#2E8B57")
+"""
+
+
 def build_script(presenter, entry):
     recipe = entry.get('recipe', {})
     action = recipe.get('action')
     if action not in SUPPORTED:
         raise ValueError(
             'R verification supports OLS regression, factorial DOE, Response Surface Regression, '
-            'I-MR, Xbar-R/S, Attribute charts (P/NP/C/U/P\'/U\'), Normal Capability, Crossed Gage R&R, '
-            'One-Sample t, Two-Sample t, Paired t, One-Way ANOVA, and balanced Two-Way ANOVA.'
+            'Fitted Line Plot, Correlation, EWMA/CUSUM, I-MR, Xbar-R/S, Attribute charts (P/NP/C/U/P\'/U\'), '
+            'Normal Capability, Crossed Gage R&R, One-Sample t, Two-Sample t, Paired t, One-Way ANOVA, and balanced Two-Way ANOVA.'
         )
     if presenter.result_stale(entry) is not False:
         raise ValueError('Rerun the result on its source worksheet before exporting verification inputs.')
@@ -2372,6 +2794,8 @@ def build_script(presenter, entry):
         return _build_subgroup_script(sheet, entry)
     if action == 'attribute_control_chart':
         return _build_attribute_script(sheet, entry)
+    if action == 'time_weighted_control_chart':
+        return _build_time_weighted_script(sheet, entry)
     if action == 'normal_capability':
         return _build_capability_script(sheet, entry)
     if action == 'gage_rr':
@@ -2388,4 +2812,8 @@ def build_script(presenter, entry):
         return _build_rsm_script(sheet, entry)
     if action == 'twoway_anova':
         return _build_twoway_anova_script(sheet, entry)
+    if action == 'correlation':
+        return _build_correlation_script(sheet, entry)
+    if action == 'fitted_line_plot':
+        return _build_fitted_line_script(sheet, entry)
     return _build_ols_script(sheet, entry)
