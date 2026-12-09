@@ -1343,6 +1343,16 @@ class Presenter:
         from .model_sensitivity import run_factorial_sensitivity
         return run_factorial_sensitivity(self, baseline, mode, **kwargs)
 
+    def approve_model_replay(self, entry, min_r_sq=None, max_s=None, max_p_value=0.05):
+        """Approve a modeling or ANOVA result as a batch workflow replay baseline."""
+        from .model_replay import approve
+        return approve(self, entry, min_r_sq=min_r_sq, max_s=max_s, max_p_value=max_p_value)
+
+    def replay_model_batch(self, baseline_entry, mapping=None):
+        """Replay an approved model baseline onto the active worksheet."""
+        from .model_replay import replay
+        return replay(self, baseline_entry, mapping=mapping)
+
     @staticmethod
     def _normalize_exclude_rows(exclude_rows, max_rows: int) -> list[int]:
         if not exclude_rows:
@@ -9300,7 +9310,10 @@ def format_entry(entry):
         return title + prefix + text_report(result)
     if isinstance(result, dict) and result.get('analysis') == 'oneway_anova':
         from .oneway_report import text_report
-        return title + text_report(result)
+        from .model_replay import comparison_text as replay_comparison_text
+        rep_txt = replay_comparison_text(result)
+        prefix = (rep_txt + '\n\n') if rep_txt else ''
+        return title + prefix + text_report(result)
     if isinstance(result, dict) and result.get('analysis') == 'twoway_anova':
         from .twoway_anova_report import format_twoway_anova_report
         return title + format_twoway_anova_report(result)
@@ -9401,8 +9414,9 @@ def format_entry(entry):
             lines += ['', 'Alias Structure (nominal corner fraction; letters follow factor coding)']
             lines.extend(row['aliases'] for row in result['alias_structure'])
         from .quality_sensitivity import comparison_text as sensitivity_comparison_text
-        sens_text = sensitivity_comparison_text(result)
-        prefix = (sens_text + '\n\n') if sens_text else ''
+        from .model_replay import comparison_text as replay_comparison_text
+        parts = [p for p in (replay_comparison_text(result), sensitivity_comparison_text(result)) if p]
+        prefix = ('\n\n'.join(parts) + '\n\n') if parts else ''
         return title + prefix + "\n".join(lines) + _report_notes(result)
     if isinstance(result, dict) and result.get("analysis") == "attribute_control":
         from .attribute_control_report import format_attribute_control_report

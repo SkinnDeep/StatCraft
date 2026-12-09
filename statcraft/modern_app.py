@@ -8632,7 +8632,10 @@ class ModernWindow(QMainWindow):
                 b_lbl.setStyleSheet(f"color: {txt_c}; font-size: 12px; line-height: 1.4;")
                 b_layout.addWidget(b_lbl)
         if result.get('workflow_comparison'):
-            if result.get('analysis') == 'subgroup_control':
+            wc_kind = result['workflow_comparison'].get('kind')
+            if wc_kind == 'model_replay':
+                from .model_replay import comparison_text
+            elif result.get('analysis') == 'subgroup_control':
                 from .subgroup_workflows import comparison_text
             elif result.get('analysis') == 'attribute_control':
                 from .attribute_workflows import comparison_text
@@ -10000,6 +10003,26 @@ class ModernWindow(QMainWindow):
             source_ws = self.presenter.worksheet
         ModelTraceDialog(self, entry, self.presenter.result_stale(entry), worksheet=source_ws).exec()
 
+    def approve_model_replay(self, entry):
+        from .model_replay import ApproveModelReplayDialog, approve
+        self._commit_editor()
+        dialog = ApproveModelReplayDialog(self, entry)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            try:
+                approve(self.presenter, entry, **dialog.thresholds())
+            except ValueError as exc:
+                QMessageBox.warning(self, 'Approve Model Replay Baseline', str(exc))
+                return
+            self.refresh()
+
+    def replay_model_batch(self, entry):
+        from .model_replay import ModelReplayDialog
+        self._commit_editor()
+        dialog = ModelReplayDialog(self, entry)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.saved_entry is not None:
+            self.refresh()
+            self.show_result(dialog.saved_entry, target_tab='Report')
+
     def investigate_imr_signal(self, entry, investigation=None):
         from .imr_investigation import IMRInvestigationDialog
         self._commit_editor()
@@ -10216,9 +10239,15 @@ class ModernWindow(QMainWindow):
         elif target_entry.get('recipe', {}).get('action') in ('multiple_regression', 'analyze_factorial', 'analyze_factorial_terms'):
             menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
             menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
+            menu.addAction(tool_icon("workflow"), 'Approve as Model Replay Baseline…', lambda: self.approve_model_replay(target_entry))
+            if result_dict.get('workflow_replay'):
+                menu.addAction(tool_icon("rerun"), 'Replay Model on Current Worksheet…', lambda: self.replay_model_batch(target_entry))
             has_primary = True
         elif target_entry.get('recipe', {}).get('action') == 'oneway_anova':
             menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
+            menu.addAction(tool_icon("workflow"), 'Approve as Model Replay Baseline…', lambda: self.approve_model_replay(target_entry))
+            if result_dict.get('workflow_replay'):
+                menu.addAction(tool_icon("rerun"), 'Replay Model on Current Worksheet…', lambda: self.replay_model_batch(target_entry))
             has_primary = True
 
         if has_primary:
