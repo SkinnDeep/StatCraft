@@ -65,7 +65,7 @@ FIELDS = {
     'two_proportions': {'first_index', 'second_index', 'confidence'},
     'describe_columns': {'indices', 'by_indices', 'statistics', 'graphs'}, 'describe_column': {'index'},
     'inference': {'method', 'indices', 'mu', 'confidence'},
-    'multiple_regression': {'response_index', 'predictor_indices', 'confidence', 'categorical_indices', 'model_terms', 'categorical_coding'},
+    'multiple_regression': {'response_index', 'predictor_indices', 'confidence', 'categorical_indices', 'model_terms', 'categorical_coding', 'exclude_rows'},
     'best_subsets': {'response_index', 'free_indices', 'forced_indices', 'models_per_subset', 'min_free', 'max_free'},
     'stepwise_regression': {'response_index', 'predictor_indices', 'method', 'alpha_to_enter', 'alpha_to_remove'},
     'poisson_regression': {'response_index', 'continuous_indices', 'categorical_indices', 'offset_index', 'confidence'},
@@ -213,9 +213,11 @@ def columns(recipe):
     keys = set(parameters)
     expected = FIELDS[action]
     validated = True
-    if action in ('analyze_factorial', 'analyze_factorial_terms', 'analyze_response_surface'):
-        optional = 'block_index' if action=='analyze_response_surface' else 'include_blocks'
-        if keys not in (expected, expected | {optional}):
+    if action in ('analyze_factorial', 'analyze_factorial_terms'):
+        if not expected <= keys <= (expected | {'include_blocks', 'exclude_rows'}):
+            raise ValueError('Unsupported analysis recipe or parameters.')
+    elif action == 'analyze_response_surface':
+        if keys not in (expected, expected | {'block_index'}):
             raise ValueError('Unsupported analysis recipe or parameters.')
     elif action in ('one_variance', 'normal_capability', 'normal_sixpack', 'between_within_sixpack', 'nonnormal_sixpack', 'acceptance_control_chart'):
         if keys not in (expected, {'settings'}):

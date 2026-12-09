@@ -7546,6 +7546,14 @@ class ModernWindow(QMainWindow):
             return
         AttributeSensitivityDialog(self, entry).exec()
 
+    def model_sensitivity_dialog(self, entry):
+        from .model_sensitivity import ModelSensitivityDialog
+        self._commit_editor()
+        if self.presenter.result_stale(entry) is not False:
+            QMessageBox.information(self, 'Model Sensitivity Analysis', 'Rerun the baseline analysis on its source worksheet first.')
+            return
+        ModelSensitivityDialog(self, entry).exec()
+
     def create_confirmation_plan_dialog(self, entry=None):
         from .operating_window_dialogs import ConfirmationPlanDialog
         self._commit_editor()
@@ -10195,6 +10203,9 @@ class ModernWindow(QMainWindow):
             has_primary = True
         elif analysis_kind == 'attribute_investigation':
             menu.addAction(tool_icon("report"), 'Edit Investigation…', lambda: self.investigate_attribute_signal(None, target_entry))
+            has_primary = True
+        elif target_entry.get('recipe', {}).get('action') in ('multiple_regression', 'analyze_factorial', 'analyze_factorial_terms'):
+            menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
             has_primary = True
 
         if has_primary:

@@ -1022,19 +1022,26 @@ def run_capability_sensitivity(
 
 
 def comparison_text(result: dict[str, Any]) -> str:
-    """Format a concise sensitivity comparison section for I-MR and Capability results."""
+    """Format a concise sensitivity comparison section for supported StatCraft results."""
     sens = result.get('sensitivity')
     if not isinstance(sens, dict) or not sens.get('kind'):
         return ''
     kind = sens['kind']
-    base = sens['baseline_summary']
-    scen = sens['scenario_summary']
     lines = [
         'Sensitivity Analysis Comparison',
         f"Baseline: {sens['baseline_title']}",
         f"Scenario: {sens['scenario_description']}",
         '',
     ]
+    if kind in ('regression_sensitivity', 'factorial_sensitivity'):
+        lines.append('Conclusions')
+        for item in sens.get('conclusions', []):
+            lines.append(
+                f"  [{item['status']}] {item['criterion']}: {item['baseline']} -> {item['scenario']}"
+            )
+        return '\n'.join(lines)
+    base = sens['baseline_summary']
+    scen = sens['scenario_summary']
     if kind.startswith('imr_'):
         lines.extend([
             f"Observations:    {base['count']} -> {scen['count']}",

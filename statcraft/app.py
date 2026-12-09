@@ -1333,6 +1333,45 @@ class Presenter:
         from .quality_sensitivity import run_attribute_sensitivity
         return run_attribute_sensitivity(self, baseline, mode, **kwargs)
 
+    def regression_sensitivity(self, baseline, mode, **kwargs):
+        """Branch a saved OLS Regression result by row exclusion or model structure."""
+        from .model_sensitivity import run_regression_sensitivity
+        return run_regression_sensitivity(self, baseline, mode, **kwargs)
+
+    def factorial_sensitivity(self, baseline, mode, **kwargs):
+        """Branch a saved Factorial DOE result by row exclusion or term/block structure."""
+        from .model_sensitivity import run_factorial_sensitivity
+        return run_factorial_sensitivity(self, baseline, mode, **kwargs)
+
+    @staticmethod
+    def _normalize_exclude_rows(exclude_rows, max_rows: int) -> list[int]:
+        if not exclude_rows:
+            return []
+        if not isinstance(exclude_rows, (list, tuple, set)):
+            raise ValueError("Excluded rows must be a sequence of positive 1-based integers.")
+        cleaned = set()
+        for r in exclude_rows:
+            if isinstance(r, bool) or not isinstance(r, int):
+                raise ValueError(f"Invalid excluded row number: {r!r}")
+            if r < 1 or r > max_rows:
+                raise ValueError(f"Excluded row {r} is outside worksheet range 1..{max_rows}.")
+            cleaned.add(r)
+        return sorted(cleaned)
+
+    @staticmethod
+    def _worksheet_with_excluded_rows(sheet, response_index: int, exclude_rows: list[int]):
+        if not exclude_rows:
+            return sheet
+        cols = list(sheet.columns)
+        resp = cols[response_index]
+        vals = list(resp.values)
+        for r in exclude_rows:
+            idx0 = r - 1
+            if 0 <= idx0 < len(vals):
+                vals[idx0] = None
+        cols[response_index] = Column(resp.name, resp.kind, vals, dict(resp.metadata))
+        return Worksheet(sheet.name, cols, metadata=sheet.metadata)
+
     def create_confirmation_plan(
         self,
         operating_window_result,
@@ -1644,7 +1683,7 @@ class Presenter:
         parameters=dict(response_index=response_index,factor_indices=list(factor_indices),covariate_indices=list(covariate_indices),terms=result['terms'],options=result['options'])
         return self._record('General Linear Model: '+result['response_name'],result,recipe={'action':'general_linear_model','parameters':parameters})
 
-    def multiple_regression(self, response_index, predictor_indices=(), confidence=.95, categorical_indices=None, model_terms=None, categorical_coding=None):
+    def multiple_regression(self, response_index, predictor_indices=(), confidence=.95, categorical_indices=None, model_terms=None, categorical_coding=None, exclude_rows=None):
         from .regression import multiple_regression, fit_general_regression
         predictor_indices = list(predictor_indices or ())
         cat_indices = list(categorical_indices or ())
@@ -1653,25 +1692,32 @@ class Presenter:
         all_pred = predictor_indices + cat_indices
         if len(set(all_pred)) != len(all_pred) or response_index in all_pred:
             raise ValueError("Choose distinct predictors and a separate response.")
-        response = self.worksheet.columns[response_index]
+        excluded = self._normalize_exclude_rows(exclude_rows, self.worksheet.row_count)
+        fit_sheet = self._worksheet_with_excluded_rows(self.worksheet, response_index, excluded)
+        response = fit_sheet.columns[response_index]
         if not cat_indices and not model_terms:
-            predictors = [self.worksheet.columns[i] for i in predictor_indices]
+            predictors = [fit_sheet.columns[i] for i in predictor_indices]
             columns = predictors + [response]
             if any(c.kind != "number" for c in columns):
                 raise ValueError("Regression requires numeric response and predictor columns.")
             size = max(len(c.values) for c in columns)
             aligned = [c.numeric_values(True) + [None] * (size - len(c.values)) for c in columns]
             result = multiple_regression(aligned[:-1], aligned[-1], confidence, [c.name for c in predictors], response_name=response.name)
+            if excluded:
+                result["excluded_rows"] = list(excluded)
             from .connect import create_connected_regression
             connected = create_connected_regression(self.worksheet, response_index, predictor_indices, result, confidence)
+            recipe_params = {"response_index": response_index, "predictor_indices": predictor_indices, "confidence": confidence}
+            if excluded:
+                recipe_params["exclude_rows"] = list(excluded)
             entry = self._record("Multiple Regression — " + response.name,
                                 {"response_name": response.name, "variables": [c.name for c in predictors], "analysis": "multiple_regression", **result},
-                                recipe={"action": "multiple_regression", "parameters": {"response_index": response_index, "predictor_indices": predictor_indices, "confidence": confidence}})
+                                recipe={"action": "multiple_regression", "parameters": recipe_params})
             entry["connected_analysis"] = connected.to_dict()
             return entry
 
         result = fit_general_regression(
-            self.worksheet,
+            fit_sheet,
             response_index,
             continuous_indices=predictor_indices,
             categorical_indices=cat_indices,
@@ -1679,7 +1725,9 @@ class Presenter:
             confidence=confidence,
             categorical_coding=categorical_coding,
         )
-        all_names = [self.worksheet.columns[i].name for i in all_pred]
+        if excluded:
+            result["excluded_rows"] = list(excluded)
+        all_names = [fit_sheet.columns[i].name for i in all_pred]
         recipe_params = {
             "response_index": response_index,
             "predictor_indices": predictor_indices,
@@ -1691,6 +1739,8 @@ class Presenter:
                 recipe_params["categorical_coding"] = copy.deepcopy(categorical_coding) if isinstance(categorical_coding, dict) else categorical_coding
         if model_terms is not None:
             recipe_params["model_terms"] = [list(t) for t in model_terms]
+        if excluded:
+            recipe_params["exclude_rows"] = list(excluded)
         return self._record(
             "Multiple Regression — " + response.name,
             {"response_name": response.name, "variables": all_names, "analysis": "multiple_regression", **result},
@@ -6397,10 +6447,14 @@ class Presenter:
             result['stored_columns'] = stored
         return stored
 
-    def analyze_factorial(self,response_index,factor_indices,max_order=2,confidence=.95,plot_residuals=True,show_factor_coding=True,selected_terms=None,include_blocks=None,storage=None):
+    def analyze_factorial(self,response_index,factor_indices,max_order=2,confidence=.95,plot_residuals=True,show_factor_coding=True,selected_terms=None,include_blocks=None,storage=None,exclude_rows=None):
         if type(plot_residuals) is not bool or type(show_factor_coding) is not bool: raise ValueError("Choose valid DOE graph and result options.")
+        excluded = self._normalize_exclude_rows(exclude_rows, self.worksheet.row_count)
+        fit_sheet = self._worksheet_with_excluded_rows(self.worksheet, response_index, excluded)
         from .doe import analyze_factorial
-        result=analyze_factorial(self.worksheet,response_index,factor_indices,max_order,confidence,selected_terms,include_blocks=include_blocks)
+        result=analyze_factorial(fit_sheet,response_index,factor_indices,max_order,confidence,selected_terms,include_blocks=include_blocks)
+        if excluded:
+            result['excluded_rows'] = list(excluded)
         result['plot_residuals']=plot_residuals; result['show_factor_coding']=show_factor_coding
         result['effects']=[{'term':c['name'],'effect':c['effect'],'standard_error':c['effect_se'],'t':c['t'],'p_value':c['p_value'],
                             'ci_low':c['effect_ci_low'],'ci_high':c['effect_ci_high']} for c in result['coefficients'][1:]]
@@ -6408,9 +6462,10 @@ class Presenter:
             self._store_factorial_columns(result, storage)
         parameters=dict(response_index=response_index,factor_indices=list(factor_indices),max_order=max_order,confidence=confidence,plot_residuals=plot_residuals,show_factor_coding=show_factor_coding)
         if include_blocks is not None: parameters['include_blocks']=include_blocks
+        if excluded: parameters['exclude_rows'] = list(excluded)
         action='analyze_factorial'
         if selected_terms is not None:parameters['selected_terms']=selected_terms; action='analyze_factorial_terms'
-        return self._record("Factorial Fit — "+self.worksheet.columns[response_index].name,result,recipe={'action':action,'parameters':parameters})
+        return self._record("Factorial Fit — "+fit_sheet.columns[response_index].name,result,recipe={'action':action,'parameters':parameters})
 
     def analyze_factorial_terms(self,**parameters):
         return self.analyze_factorial(**parameters)
@@ -9335,7 +9390,10 @@ def format_entry(entry):
         if result.get('alias_structure'):
             lines += ['', 'Alias Structure (nominal corner fraction; letters follow factor coding)']
             lines.extend(row['aliases'] for row in result['alias_structure'])
-        return title + "\n".join(lines) + _report_notes(result)
+        from .quality_sensitivity import comparison_text as sensitivity_comparison_text
+        sens_text = sensitivity_comparison_text(result)
+        prefix = (sens_text + '\n\n') if sens_text else ''
+        return title + prefix + "\n".join(lines) + _report_notes(result)
     if isinstance(result, dict) and result.get("analysis") == "attribute_control":
         from .attribute_control_report import format_attribute_control_report
         from .attribute_workflows import comparison_text as attribute_comparison_text
