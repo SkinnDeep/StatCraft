@@ -22,17 +22,23 @@ def compute_twoway_anova(
     factor_b_name: str = "Factor B",
     fit_interaction: bool = True,
     display_means: bool = True,
-    confidence: float = 0.95
+    confidence: float = 0.95,
+    exclude_rows: list[int] | None = None,
 ) -> dict[str, Any]:
     """Compute Two-Way ANOVA with main effects and optional interaction."""
     # 1. Clean and align complete triples
+    excluded_set = {int(r) for r in (exclude_rows or []) if int(r) >= 1}
     n_raw = min(len(responses), len(factor_a_vals), len(factor_b_vals))
     clean_y = []
     clean_a = []
     clean_b = []
+    row_indices = []
     missing_count = 0
 
     for i in range(n_raw):
+        if (i + 1) in excluded_set:
+            missing_count += 1
+            continue
         y_val = normalize_numeric(responses[i])
         a_val = factor_a_vals[i]
         b_val = factor_b_vals[i]
@@ -49,6 +55,7 @@ def compute_twoway_anova(
         clean_y.append(float(y_val))
         clean_a.append(a_str)
         clean_b.append(b_str)
+        row_indices.append(i)
 
     n_total = len(clean_y)
     if n_total < 3:
@@ -199,6 +206,8 @@ def compute_twoway_anova(
         "confidence": confidence,
         "count": n_total,
         "missing": missing_count,
+        "row_indices": row_indices,
+        "excluded_rows": sorted(excluded_set),
         "grand_mean": grand_mean,
         "df_a": df_a,
         "ss_a": ss_a,

@@ -10,8 +10,9 @@ from .regression import multiple_regression
 from .value_order import ordered_values
 
 
-def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=None,block_index=None):
+def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=None,block_index=None,exclude_rows=None):
     from .response_surface import full_terms,validate_terms,default_coding
+    excluded_set={int(r) for r in (exclude_rows or []) if int(r)>=1}
     o=settings(options);indices=list(factor_indices);k=len(indices)
     selected=[response_index,block_index]+indices
     if not 2<=k<=10 or any(type(i) is not int or not 0<=i<len(worksheet.columns) for i in selected) or len(set(selected))!=len(selected):
@@ -25,7 +26,7 @@ def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=N
     terms=validate_terms(full_terms(k) if terms is None else terms,k)
     length=max(len(c.values) for c in cols+[response,block])
     if length>20000:raise ValueError('Response surface fitting supports at most 20,000 input rows.')
-    rows=[r for r in range(length) if all(r<len(c.values) and c.values[r] is not None for c in cols+[response,block])]
+    rows=[r for r in range(length) if (r+1) not in excluded_set and all(r<len(c.values) and c.values[r] is not None for c in cols+[response,block])]
     if not rows:raise ValueError('No complete response/factor/block rows remain.')
     levels=ordered_values(block,[block.values[r] for r in rows])
     if not 2<=len(levels)<=32:raise ValueError('The block column needs 2–32 observed levels after complete-row omission.')
@@ -68,7 +69,7 @@ def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=N
     for i,r in enumerate(rows):
         h=float(leverage[i]);denom=1-h;se=result['residual_stdev']*math.sqrt(max(0.,denom));residual=result['residuals'][i];std=residual/se if se>0 and denom>1e-14 else None
         diagnostics.append(dict(row=r+1,response=y[i],fit=result['fitted'][i],residual=residual,standardized_residual=std,leverage=h,cooks_distance=std**2*h/((len(x)+1)*denom) if std is not None else None,flag=('R' if std is not None and abs(std)>2 else '')+('X' if h>3*(len(x)+1)/n else '')))
-    result.update(analysis='response_surface',method='Response Surface Regression — coded OLS with fixed blocks',response_name=response.name,options=o,coding=o['coding'],plot_residuals=o['graphs']!='none',row_indices=rows,missing=length-n,
+    result.update(analysis='response_surface',method='Response Surface Regression — coded OLS with fixed blocks',response_name=response.name,options=o,coding=o['coding'],plot_residuals=o['graphs']!='none',row_indices=rows,excluded_rows=sorted(excluded_set),missing=length-n,
         coding_information=[dict(name=block.name,kind='factor',levels=levels,shift=0.,scale=1.)]+codes,
         surface_coding_information=codes,surface_terms=[list(t) for t in terms],block_index=block_index,block_levels=levels,
         factor_information=[dict(factor=block.name,type='Fixed block',levels=len(levels),values=', '.join(map(str,levels)),reference=str(reference))],

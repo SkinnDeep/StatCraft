@@ -10278,14 +10278,14 @@ class ModernWindow(QMainWindow):
             if result_dict.get('workflow_replay'):
                 menu.addAction(tool_icon("rerun"), 'Replay Gage R&R on Current Worksheet…', lambda: self.replay_gage_rr_batch(target_entry))
             has_primary = True
-        elif target_entry.get('recipe', {}).get('action') in ('multiple_regression', 'analyze_factorial', 'analyze_factorial_terms'):
-            menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
-            menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
-            menu.addAction(tool_icon("workflow"), 'Approve as Model Replay Baseline…', lambda: self.approve_model_replay(target_entry))
-            if result_dict.get('workflow_replay'):
-                menu.addAction(tool_icon("rerun"), 'Replay Model on Current Worksheet…', lambda: self.replay_model_batch(target_entry))
-            has_primary = True
-        elif target_entry.get('recipe', {}).get('action') == 'oneway_anova':
+        elif target_entry.get('recipe', {}).get('action') in (
+            'multiple_regression',
+            'analyze_factorial',
+            'analyze_factorial_terms',
+            'oneway_anova',
+            'analyze_response_surface',
+            'twoway_anova',
+        ):
             menu.addAction(tool_icon("find"), 'Trace Model Result…', lambda: self.trace_model_result(target_entry))
             menu.addAction(tool_icon("chart"), 'Sensitivity Analysis…', lambda: self.model_sensitivity_dialog(target_entry))
             menu.addAction(tool_icon("workflow"), 'Approve as Model Replay Baseline…', lambda: self.approve_model_replay(target_entry))

@@ -1358,6 +1358,16 @@ class Presenter:
         from .model_sensitivity import run_oneway_sensitivity
         return run_oneway_sensitivity(self, baseline, mode, **kwargs)
 
+    def rsm_sensitivity(self, baseline, mode, **kwargs):
+        """Branch a saved Response Surface Regression result by row exclusion or term reduction."""
+        from .model_sensitivity import run_rsm_sensitivity
+        return run_rsm_sensitivity(self, baseline, mode, **kwargs)
+
+    def twoway_sensitivity(self, baseline, mode, **kwargs):
+        """Branch a saved Two-Way ANOVA result by interaction mode or row exclusion."""
+        from .model_sensitivity import run_twoway_sensitivity
+        return run_twoway_sensitivity(self, baseline, mode, **kwargs)
+
     def gage_rr_sensitivity(self, baseline, mode, **kwargs):
         """Branch a saved Crossed Gage R&R study by operator/part exclusion or study options."""
         from .gage_rr_workflows import run_gage_rr_sensitivity
@@ -1584,7 +1594,7 @@ class Presenter:
                             result,
                             recipe={'action': 'oneway_anova', 'parameters': parameters})
 
-    def twoway_anova(self, response_index, factor_a_index, factor_b_index, fit_interaction=True, display_means=True, confidence=0.95):
+    def twoway_anova(self, response_index, factor_a_index, factor_b_index, fit_interaction=True, display_means=True, confidence=0.95, exclude_rows=None):
         from .twoway_anova_engine import compute_twoway_anova
         y_col = self.worksheet.columns[response_index]
         a_col = self.worksheet.columns[factor_a_index]
@@ -1599,7 +1609,8 @@ class Presenter:
             factor_b_name=b_col.name,
             fit_interaction=fit_interaction,
             display_means=display_means,
-            confidence=confidence
+            confidence=confidence,
+            exclude_rows=exclude_rows,
         )
         parameters = {
             "response_index": response_index,
@@ -1609,6 +1620,10 @@ class Presenter:
             "display_means": display_means,
             "confidence": confidence
         }
+        if exclude_rows:
+            parameters["exclude_rows"] = sorted({int(r) for r in exclude_rows if int(r) >= 1})
+        from .model_trace import build_model_trace
+        result["model_trace"] = build_model_trace(self.worksheet, "twoway_anova", parameters, result)
         title = f"Two-Way ANOVA: {y_col.name} versus {a_col.name}, {b_col.name}"
         return self._record(title, result, recipe={'action': 'twoway_anova', 'parameters': parameters})
 
@@ -6355,12 +6370,15 @@ class Presenter:
         params=dict(response_indices=list(response_indices),factor_indices=list(factor_indices),options=copy.deepcopy(result['options']))
         return self._record('Taguchi Analysis',result,recipe={'action':'analyze_taguchi','parameters':params})
 
-    def analyze_response_surface(self,response_index,factor_indices,coding=None,terms=None,options=None,block_index=None):
+    def analyze_response_surface(self,response_index,factor_indices,coding=None,terms=None,options=None,block_index=None,exclude_rows=None):
         from .response_surface import fit
-        result=fit(self.worksheet,response_index,factor_indices,coding,terms,options,block_index=block_index)
+        result=fit(self.worksheet,response_index,factor_indices,coding,terms,options,block_index=block_index,exclude_rows=exclude_rows)
         codes=result.get('surface_coding_information',result['coding_information'])
         parameters=dict(response_index=response_index,factor_indices=list(factor_indices),coding=[dict(low=c['low'],high=c['high']) for c in codes],terms=result.get('surface_terms',result['terms']),options=result['options'])
         if block_index is not None:parameters['block_index']=block_index
+        if exclude_rows:parameters['exclude_rows']=sorted({int(r) for r in exclude_rows if int(r)>=1})
+        from .model_trace import build_model_trace
+        result['model_trace']=build_model_trace(self.worksheet,'analyze_response_surface',parameters,result)
         entry = self._record('Response Surface Regression: '+result['response_name'],result,recipe={'action':'analyze_response_surface','parameters':parameters})
         try:
             from .connect import create_connected_response_surface

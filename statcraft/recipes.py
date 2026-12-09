@@ -217,7 +217,10 @@ def columns(recipe):
         if not expected <= keys <= (expected | {'include_blocks', 'exclude_rows'}):
             raise ValueError('Unsupported analysis recipe or parameters.')
     elif action == 'analyze_response_surface':
-        if keys not in (expected, expected | {'block_index'}):
+        if not expected <= keys <= (expected | {'block_index', 'exclude_rows'}):
+            raise ValueError('Unsupported analysis recipe or parameters.')
+    elif action == 'twoway_anova':
+        if not expected <= keys <= (expected | {'exclude_rows'}):
             raise ValueError('Unsupported analysis recipe or parameters.')
     elif action in ('one_variance', 'normal_capability', 'normal_sixpack', 'between_within_sixpack', 'nonnormal_sixpack', 'acceptance_control_chart'):
         if keys not in (expected, {'settings'}):

@@ -25,6 +25,8 @@ _SUPPORTED = {
     'analyze_factorial',
     'analyze_factorial_terms',
     'oneway_anova',
+    'analyze_response_surface',
+    'twoway_anova',
 }
 
 
@@ -71,6 +73,20 @@ def _extract_metrics(action: str, worksheet_name: str, response_name: str, resul
             'r_sq_adj': _finite(ms.get('r_sq_adj')),
             'f_value': _finite(at.get('f_value')),
             'p_value': _finite(at.get('p_value')),
+        }
+
+    if action == 'twoway_anova':
+        p_vals = [p for p in (_finite(result.get('p_a')), _finite(result.get('p_b')), _finite(result.get('p_ab'))) if p is not None]
+        f_vals = [f for f in (_finite(result.get('f_a')), _finite(result.get('f_b'))) if f is not None]
+        return {
+            'worksheet': worksheet_name,
+            'response': response_name,
+            'n': int(result.get('count', 0)),
+            's': _finite(result.get('s')),
+            'r_sq': _r_sq_pct(result.get('r_squared')),
+            'r_sq_adj': _r_sq_pct(result.get('adjusted_r_squared')),
+            'f_value': max(f_vals) if f_vals else None,
+            'p_value': min(p_vals) if p_vals else None,
         }
 
     p_val = _finite(result.get('p_value'))
@@ -181,6 +197,46 @@ def _build_roles(source, action: str, params: dict[str, Any], result: dict[str, 
                 'role_type': 'unstacked_response',
             })
         return roles
+
+    if action == 'analyze_response_surface':
+        r_idx = int(params['response_index'])
+        r_col = source.columns[r_idx]
+        roles.append({
+            'key': 'response',
+            'label': 'Response (Y)',
+            'name': r_col.name,
+            'kind': 'number',
+            'role_type': 'response',
+        })
+        for pos, f_idx in enumerate(params.get('factor_indices') or []):
+            f_col = source.columns[int(f_idx)]
+            roles.append({
+                'key': f'factor_{pos}',
+                'label': f'Continuous factor ({f_col.name})',
+                'name': f_col.name,
+                'kind': 'number',
+                'role_type': 'rsm_factor',
+            })
+        if params.get('block_index') is not None:
+            b_col = source.columns[int(params['block_index'])]
+            roles.append({
+                'key': 'block',
+                'label': f'Block ({b_col.name})',
+                'name': b_col.name,
+                'kind': 'any',
+                'role_type': 'block',
+            })
+        return roles
+
+    if action == 'twoway_anova':
+        r_col = source.columns[int(params['response_index'])]
+        a_col = source.columns[int(params['factor_a_index'])]
+        b_col = source.columns[int(params['factor_b_index'])]
+        return [
+            {'key': 'response', 'label': 'Response', 'name': r_col.name, 'kind': 'number', 'role_type': 'response'},
+            {'key': 'factor_a', 'label': f'Factor A ({a_col.name})', 'name': a_col.name, 'kind': 'any', 'role_type': 'factor_a'},
+            {'key': 'factor_b', 'label': f'Factor B ({b_col.name})', 'name': b_col.name, 'kind': 'any', 'role_type': 'factor_b'},
+        ]
 
     raise ValueError(f'Workflow replay does not support action {action!r}.')
 
@@ -451,6 +507,31 @@ def replay(presenter, baseline_entry_or_template: dict[str, Any], mapping: dict[
                 r_indices,
                 options=params.get('options'),
             )
+    elif action == 'analyze_response_surface':
+        factor_indices = [
+            resolved[role['key']]
+            for role in template['roles']
+            if role['role_type'] == 'rsm_factor'
+        ]
+        new_entry = presenter.analyze_response_surface(
+            resolved['response'],
+            factor_indices,
+            coding=params.get('coding'),
+            terms=params.get('terms'),
+            options=params.get('options'),
+            block_index=resolved.get('block'),
+            exclude_rows=excl_in,
+        )
+    elif action == 'twoway_anova':
+        new_entry = presenter.twoway_anova(
+            resolved['response'],
+            resolved['factor_a'],
+            resolved['factor_b'],
+            fit_interaction=params.get('fit_interaction', True),
+            display_means=params.get('display_means', True),
+            confidence=params.get('confidence', 0.95),
+            exclude_rows=excl_in,
+        )
     else:
         raise ValueError(f'Unsupported replay action {action!r}.')
 

@@ -325,6 +325,193 @@ def build_model_trace(
             'p_value': _finite_float(anova_tbl.get('p_value')),
             'ms_error': ms_error,
         }
+    elif action == 'analyze_response_surface':
+        model_family = 'response_surface'
+        resp_idx = parameters.get('response_index')
+        factor_indices = list(parameters.get('factor_indices') or [])
+        block_idx = parameters.get('block_index')
+        codes = result.get('surface_coding_information') or result.get('coding_information') or []
+        factor_cols = [
+            (
+                idx,
+                worksheet.columns[idx].name if 0 <= idx < len(worksheet.columns) else f'X{i + 1}',
+                codes[i] if i < len(codes) and isinstance(codes[i], dict) else None,
+            )
+            for i, idx in enumerate(factor_indices)
+        ]
+        row_indices = [int(r) for r in (result.get('row_indices') or [])]
+        used_rows = {r + 1 for r in row_indices}
+        fitted = result.get('fitted') or []
+        residuals = result.get('residuals') or []
+        std_resids = result.get('standardized_residuals') or []
+        leverages = result.get('leverages') or []
+        cooks = result.get('cooks_distance') or []
+        p_params = max(1, len(result.get('coefficients') or []))
+        n_obs = max(1, len(row_indices))
+        h_crit = min(0.99, (3.0 * p_params) / n_obs) if n_obs > p_params else 1.0
+
+        observations = []
+        for k, r0 in enumerate(row_indices):
+            fit_v = _finite_float(fitted[k] if k < len(fitted) else None)
+            res_v = _finite_float(residuals[k] if k < len(residuals) else None)
+            y_v = _finite_float(_safe_cell(worksheet, resp_idx, r0)) if resp_idx is not None else None
+            if y_v is None and fit_v is not None and res_v is not None:
+                y_v = _finite_float(fit_v + res_v)
+            sres_v = _finite_float(std_resids[k] if k < len(std_resids) else None)
+            lev_v = _finite_float(leverages[k] if k < len(leverages) else None)
+            ck_v = _finite_float(cooks[k] if k < len(cooks) else None)
+            if ck_v is None and sres_v is not None and lev_v is not None:
+                ck_v = _finite_float(((sres_v ** 2) / p_params) * (lev_v / max(1e-12, 1.0 - lev_v)))
+            flags = []
+            if sres_v is not None and abs(sres_v) > 2.0:
+                flags.append('R')
+            if lev_v is not None and n_obs > p_params and lev_v > h_crit:
+                flags.append('X')
+            inputs: dict[str, Any] = {}
+            coded: dict[str, Any] = {}
+            for idx, name, fc in factor_cols:
+                val = _safe_cell(worksheet, idx, r0)
+                inputs[name] = val
+                if fc and val is not None and fc.get('half_range'):
+                    try:
+                        c_val = (float(val) - float(fc['center'])) / float(fc['half_range'])
+                        coded[name] = round(c_val, 4)
+                    except (TypeError, ValueError, ZeroDivisionError):
+                        pass
+            if isinstance(block_idx, int) and 0 <= block_idx < len(worksheet.columns):
+                inputs[worksheet.columns[block_idx].name] = _safe_cell(worksheet, block_idx, r0)
+            observations.append({
+                'id': f'Row {r0 + 1}',
+                'row': r0 + 1,
+                'y': y_v,
+                'fit': fit_v,
+                'residual': res_v,
+                'std_residual': sres_v,
+                'leverage': lev_v,
+                'cooks_d': ck_v,
+                'flags': ', '.join(flags),
+                'inputs': inputs,
+                'coded': coded,
+            })
+
+        omitted_rows = [
+            {
+                'row': r1,
+                'reason': 'Excluded by sensitivity' if r1 in excluded_set else 'Missing response, factor, or block',
+            }
+            for r1 in range(1, n_ws_rows + 1)
+            if r1 not in used_rows
+        ]
+        lof = result.get('lack_of_fit') or {}
+        settings = {
+            'response': result.get('response_name', ''),
+            'factors': ', '.join(name for _, name, _ in factor_cols),
+            'terms': ', '.join(t.get('source', '') for t in (result.get('anova_terms') or [])) or 'Quadratic RSM',
+            'confidence': result.get('confidence', 0.95),
+            'excluded_rows': sorted(excluded_set),
+        }
+        summary = {
+            'n_analyzed': len(observations),
+            'n_omitted': len(omitted_rows),
+            's': _finite_float(result.get('residual_stdev')),
+            'r_sq': _r_sq_pct(result.get('r_squared')),
+            'r_sq_adj': _r_sq_pct(result.get('adjusted_r_squared')),
+            'f_value': _finite_float(result.get('f')),
+            'p_value': _finite_float(result.get('p_value')),
+            'lof_p_value': _finite_float(lof.get('p_value')),
+        }
+
+    elif action == 'twoway_anova':
+        model_family = 'twoway_anova'
+        resp_idx = parameters.get('response_index')
+        a_idx = parameters.get('factor_a_index')
+        b_idx = parameters.get('factor_b_index')
+        fit_interaction = bool(result.get('fit_interaction', True))
+        fa_name = result.get('factor_a_name') or (
+            worksheet.columns[a_idx].name if isinstance(a_idx, int) and 0 <= a_idx < len(worksheet.columns) else 'Factor A'
+        )
+        fb_name = result.get('factor_b_name') or (
+            worksheet.columns[b_idx].name if isinstance(b_idx, int) and 0 <= b_idx < len(worksheet.columns) else 'Factor B'
+        )
+        grand_mean = _finite_float(result.get('grand_mean')) or 0.0
+        a_means = {str(s['level']): _finite_float(s.get('mean')) for s in (result.get('factor_a_stats') or [])}
+        b_means = {str(s['level']): _finite_float(s.get('mean')) for s in (result.get('factor_b_stats') or [])}
+        cell_lookup = {
+            (str(c['factor_a']), str(c['factor_b'])): c
+            for row_cells in (result.get('cell_stats') or [])
+            for c in (row_cells if isinstance(row_cells, list) else [row_cells])
+            if isinstance(c, dict)
+        }
+        s_val = _finite_float(result.get('s'))
+        row_indices = [int(r) for r in (result.get('row_indices') or [])]
+        used_rows = {r + 1 for r in row_indices}
+
+        observations = []
+        for r0 in row_indices:
+            y_v = _finite_float(_safe_cell(worksheet, resp_idx, r0)) if isinstance(resp_idx, int) else None
+            a_v = str(_safe_cell(worksheet, a_idx, r0)).strip() if isinstance(a_idx, int) else ''
+            b_v = str(_safe_cell(worksheet, b_idx, r0)).strip() if isinstance(b_idx, int) else ''
+            cell = cell_lookup.get((a_v, b_v), {})
+            cell_mean = _finite_float(cell.get('mean'))
+            cell_n = cell.get('count')
+            if fit_interaction and cell_mean is not None:
+                fit_v = cell_mean
+            else:
+                ma = a_means.get(a_v)
+                mb = b_means.get(b_v)
+                fit_v = (
+                    _finite_float(ma + mb - grand_mean)
+                    if (ma is not None and mb is not None)
+                    else cell_mean
+                )
+            res_v = _finite_float(y_v - fit_v) if (y_v is not None and fit_v is not None) else None
+            std_res_v = (
+                _finite_float(res_v / s_val)
+                if (res_v is not None and s_val is not None and s_val > 0)
+                else None
+            )
+            flags = 'R' if (std_res_v is not None and abs(std_res_v) > 2.0) else ''
+            observations.append({
+                'id': f'Row {r0 + 1}',
+                'row': r0 + 1,
+                'y': y_v,
+                'fit': fit_v,
+                'residual': res_v,
+                'std_residual': std_res_v,
+                'flags': flags,
+                'group': f'{a_v} × {b_v}',
+                'group_n': cell_n,
+                'group_mean': cell_mean if cell_mean is not None else fit_v,
+                'group_stdev': _finite_float(cell.get('stdev')) or 0.0,
+                'inputs': {fa_name: a_v, fb_name: b_v},
+            })
+
+        omitted_rows = [
+            {
+                'row': r1,
+                'reason': 'Excluded by sensitivity' if r1 in excluded_set else 'Missing response or factor level',
+            }
+            for r1 in range(1, n_ws_rows + 1)
+            if r1 not in used_rows
+        ]
+        settings = {
+            'response': result.get('response_name', ''),
+            'factor_a': fa_name,
+            'factor_b': fb_name,
+            'fit_interaction': fit_interaction,
+            'confidence': result.get('confidence', 0.95),
+            'excluded_rows': sorted(excluded_set),
+        }
+        summary = {
+            'n_analyzed': len(observations),
+            'n_omitted': len(omitted_rows),
+            's': s_val,
+            'r_sq': _r_sq_pct(result.get('r_squared')),
+            'r_sq_adj': _r_sq_pct(result.get('adjusted_r_squared')),
+            'p_a': _finite_float(result.get('p_a')),
+            'p_b': _finite_float(result.get('p_b')),
+            'p_ab': _finite_float(result.get('p_ab')),
+        }
     else:
         raise ValueError(f'Model traceability does not support action {action!r}.')
 

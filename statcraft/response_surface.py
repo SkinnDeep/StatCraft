@@ -110,10 +110,11 @@ def default_coding(worksheet,indices):
     return result
 
 
-def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=None,block_index=None):
+def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=None,block_index=None,exclude_rows=None):
     if block_index is not None:
         from .response_surface_blocked import fit as fit_blocked
-        return fit_blocked(worksheet,response_index,factor_indices,coding,terms,options,block_index)
+        return fit_blocked(worksheet,response_index,factor_indices,coding,terms,options,block_index,exclude_rows=exclude_rows)
+    excluded_set={int(r) for r in (exclude_rows or []) if int(r)>=1}
     o=settings(options);indices=list(factor_indices);k=len(indices)
     if not 2<=k<=10 or len(set(indices+[response_index]))!=k+1 or any(type(i) is not int or not 0<=i<len(worksheet.columns) for i in indices+[response_index]):raise ValueError('Choose a separate response and 2–10 distinct numeric factors.')
     cols=[worksheet.columns[i] for i in indices];response=worksheet.columns[response_index]
@@ -124,7 +125,7 @@ def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=N
     terms=validate_terms(full_terms(k) if terms is None else terms,k)
     length=max(len(c.values) for c in cols+[response])
     if length>20000:raise ValueError('Response surface fitting supports at most 20,000 input rows.')
-    rows=[r for r in range(length) if all(r<len(c.values) and c.values[r] is not None for c in cols+[response])]
+    rows=[r for r in range(length) if (r+1) not in excluded_set and all(r<len(c.values) and c.values[r] is not None for c in cols+[response])]
     if not rows:raise ValueError('No complete response/factor rows remain.')
     encoded=[[(c.values[r]-code['center'])/code['half_range'] for r in rows] for c,code in zip(cols,codes)]
     x=[];names=[]
@@ -157,7 +158,7 @@ def fit(worksheet,response_index,factor_indices,coding=None,terms=None,options=N
     for i,r in enumerate(rows):
         h=float(leverage[i]);denom=1-h;se=result['residual_stdev']*math.sqrt(max(0.,denom));residual=result['residuals'][i];std=residual/se if se>0 and denom>1e-14 else None
         diagnostics.append(dict(row=r+1,response=y[i],fit=result['fitted'][i],residual=residual,standardized_residual=std,leverage=h,cooks_distance=std**2*h/((len(x)+1)*denom) if std is not None else None,flag=('R' if std is not None and abs(std)>2 else '')+('X' if h>3*(len(x)+1)/len(rows) else '')))
-    result.update(analysis='response_surface',method='Response Surface Regression — coded ordinary least squares',response_name=response.name,options=o,plot_residuals=o['graphs']!='none',row_indices=rows,missing=length-len(rows),coding_information=codes,factor_information=[],terms=[list(t) for t in terms],anova_terms=anova,diagnostics=diagnostics,
+    result.update(analysis='response_surface',method='Response Surface Regression — coded ordinary least squares',response_name=response.name,options=o,plot_residuals=o['graphs']!='none',row_indices=rows,excluded_rows=sorted(excluded_set),missing=length-len(rows),coding_information=codes,factor_information=[],terms=[list(t) for t in terms],anova_terms=anova,diagnostics=diagnostics,
         lack_of_fit=dict(df=df_lof,ss=lof,ms=lof/df_lof if df_lof>0 else None,f=f_lof,p_value=float(stats.f.sf(f_lof,df_lof,df_pure)) if f_lof is not None else None),pure_error=dict(df=df_pure,ss=pure,ms=pure/df_pure if df_pure>0 else None),
         assumptions='One-block numeric-factor polynomial model with an intercept and independent normal errors of constant variance for inference. Factors use (setting − midpoint) / half range. Complete model rows are omitted together. Lack-of-fit separates exact repeated factor settings; it requires both lack-of-fit and pure-error degrees of freedom and positive pure error.')
     return result

@@ -674,6 +674,202 @@ def run_oneway_sensitivity(
     return entry
 
 
+def _rsm_term_items(res: dict[str, Any]) -> list[dict[str, Any]]:
+    terms = res.get('surface_terms') or res.get('terms') or []
+    anova_terms = res.get('anova_terms') or []
+    items: list[dict[str, Any]] = []
+    for idx, t in enumerate(terms):
+        if isinstance(t, list) and len(t) > 1:
+            label = (
+                anova_terms[idx]['source']
+                if idx < len(anova_terms) and isinstance(anova_terms[idx], dict)
+                else '*'.join(f'F{i + 1}' for i in t)
+            )
+            items.append({'label': str(label), 'term': list(t), 'kind': 'term'})
+    return items
+
+
+def _build_rsm_conclusions(base_res: dict[str, Any], scen_res: dict[str, Any]) -> list[dict[str, str]]:
+    alpha = _model_alpha(base_res)
+    conclusions = _build_regression_conclusions(base_res, scen_res)
+    lof0 = (base_res.get('lack_of_fit') or {}).get('p_value')
+    lof1 = (scen_res.get('lack_of_fit') or {}).get('p_value')
+    if lof0 is not None or lof1 is not None:
+        s0 = f'{float(lof0):.4g}' if lof0 is not None else '*'
+        s1 = f'{float(lof1):.4g}' if lof1 is not None else '*'
+        held = (
+            (lof0 is not None and lof1 is not None and (float(lof0) < alpha) == (float(lof1) < alpha))
+            or (lof0 is None and lof1 is None)
+        )
+        conclusions.append({
+            'criterion': 'Lack-of-Fit P-Value',
+            'baseline': s0,
+            'scenario': s1,
+            'status': 'Held' if held else 'Changed',
+        })
+    return conclusions
+
+
+def run_rsm_sensitivity(
+    presenter,
+    baseline: dict[str, Any],
+    mode: str = 'exclude_rows',
+    *,
+    exclude_rows_spec: str | list[int] | None = None,
+    drop_terms: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Run sensitivity branching for Response Surface Regression (exclude rows or drop higher-order terms)."""
+    recipe = baseline.get('recipe', {})
+    if recipe.get('action') != 'analyze_response_surface':
+        raise ValueError('Select a Response Surface Regression result to run RSM sensitivity.')
+    if presenter.result_stale(baseline) is not False:
+        raise ValueError('Rerun the baseline Response Surface Regression on its source worksheet first.')
+
+    params = copy.deepcopy(recipe['parameters'])
+    orig_res = baseline['result']
+    source = presenter.result_worksheet(baseline)
+    n_rows = source.row_count
+
+    if mode == 'exclude_rows':
+        parsed = _parse_row_spec(exclude_rows_spec, n_rows)
+        existing = list(params.get('exclude_rows') or [])
+        merged = sorted(set(existing) | set(parsed))
+        if not merged or merged == sorted(existing):
+            raise ValueError('Specify at least one new worksheet row (1-based) to exclude.')
+        scen_params = dict(params)
+        scen_params['exclude_rows'] = merged
+        entry = _with_source_worksheet(
+            presenter, source,
+            lambda: presenter.analyze_response_surface(**scen_params),
+        )
+        desc = f"Exclude row(s): {', '.join(map(str, parsed or merged))}"
+        entry['title'] = f"Sensitivity (Exclude Rows): {orig_res.get('response_name', 'RSM')}"
+    elif mode == 'model_structure':
+        base_terms = [list(t) for t in (orig_res.get('surface_terms') or orig_res.get('terms') or [])]
+        drop_tuples = {tuple(t) for t in (drop_terms or []) if isinstance(t, (list, tuple)) and len(t) > 1}
+        if not drop_tuples:
+            raise ValueError('Select at least one quadratic or interaction term to drop.')
+        kept_terms = [t for t in base_terms if not (len(t) > 1 and tuple(t) in drop_tuples)]
+        if len(kept_terms) == len(base_terms):
+            raise ValueError('Selected higher-order terms were not found in the baseline RSM model.')
+        scen_params = dict(params)
+        scen_params['terms'] = kept_terms
+        entry = _with_source_worksheet(
+            presenter, source,
+            lambda: presenter.analyze_response_surface(**scen_params),
+        )
+        desc = f"Drop {len(base_terms) - len(kept_terms)} higher-order term(s)"
+        entry['title'] = f"Sensitivity (Model Structure): {orig_res.get('response_name', 'RSM')}"
+    else:
+        raise ValueError("RSM sensitivity mode must be 'exclude_rows' or 'model_structure'.")
+
+    entry['result']['sensitivity'] = {
+        'kind': 'rsm_sensitivity',
+        'mode': mode,
+        'baseline_title': baseline['title'],
+        'baseline_id': baseline.get('entry_id'),
+        'scenario_description': desc,
+        'excluded_rows': list(entry['result'].get('excluded_rows', [])),
+        'conclusions': _build_rsm_conclusions(orig_res, entry['result']),
+    }
+    return entry
+
+
+def detect_twoway_unusual_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Identify unusual response observations (|Std Resid| > 2) from a Two-Way ANOVA model trace."""
+    trace = result.get('model_trace') or {}
+    flagged: list[dict[str, Any]] = []
+    for obs in trace.get('observations') or []:
+        sres = obs.get('std_residual')
+        if sres is not None and math.isfinite(float(sres)) and abs(float(sres)) > 2.0:
+            flagged.append({
+                'row': int(obs['row']),
+                'group': obs.get('group', ''),
+                'y': float(obs['y']),
+                'fit': float(obs['fit']),
+                'residual': float(obs['residual']),
+                'std_resid': float(sres),
+                'flags': 'R',
+            })
+    return flagged
+
+
+def _build_twoway_conclusions(base_res: dict[str, Any], scen_res: dict[str, Any]) -> list[dict[str, str]]:
+    alpha = _model_alpha(base_res)
+    n0 = int(base_res.get('count', 0))
+    n1 = int(scen_res.get('count', 0))
+    s0 = float(base_res.get('s', 0.0) or 0.0)
+    s1 = float(scen_res.get('s', 0.0) or 0.0)
+    r2_0, r2a_0 = _r_sq_values(base_res)
+    r2_1, r2a_1 = _r_sq_values(scen_res)
+    conclusions = [
+        {'criterion': 'Observations (N)', 'baseline': str(n0), 'scenario': str(n1), 'status': 'Held' if n0 == n1 else 'Changed'},
+        {'criterion': 'Residual Std. Error (S)', 'baseline': f'{s0:.4g}', 'scenario': f'{s1:.4g}', 'status': 'Held' if math.isclose(s0, s1, rel_tol=0.10, abs_tol=1e-6) else 'Changed'},
+        {'criterion': 'R-sq(adj) (%)', 'baseline': f'{r2a_0:.2f}%', 'scenario': f'{r2a_1:.2f}%', 'status': 'Held' if abs(r2a_1 - r2a_0) <= 5.0 else 'Changed'},
+    ]
+    for label, key in ((base_res.get('factor_a_name', 'Factor A'), 'p_a'), (base_res.get('factor_b_name', 'Factor B'), 'p_b'), ('Interaction', 'p_ab')):
+        p0 = base_res.get(key)
+        p1 = scen_res.get(key)
+        if p0 is not None or p1 is not None:
+            s_p0 = f'{float(p0):.4g}' if p0 is not None else 'Omitted'
+            s_p1 = f'{float(p1):.4g}' if p1 is not None else 'Omitted'
+            held = (p0 is not None and p1 is not None and (float(p0) < alpha) == (float(p1) < alpha)) or (p0 is None and p1 is None)
+            conclusions.append({'criterion': f'{label} P-Value', 'baseline': s_p0, 'scenario': s_p1, 'status': 'Held' if held else 'Changed'})
+    return conclusions
+
+
+def run_twoway_sensitivity(
+    presenter,
+    baseline: dict[str, Any],
+    mode: str = 'interaction_mode',
+    *,
+    exclude_rows_spec: str | list[int] | None = None,
+) -> dict[str, Any]:
+    """Run sensitivity branching for Two-Way ANOVA (additive vs interaction, or exclude rows)."""
+    recipe = baseline.get('recipe', {})
+    if recipe.get('action') != 'twoway_anova':
+        raise ValueError('Select a Two-Way ANOVA result to run sensitivity.')
+    if presenter.result_stale(baseline) is not False:
+        raise ValueError('Rerun the baseline Two-Way ANOVA on its source worksheet first.')
+
+    params = copy.deepcopy(recipe['parameters'])
+    orig_res = baseline['result']
+    source = presenter.result_worksheet(baseline)
+    n_rows = source.row_count
+
+    if mode == 'interaction_mode':
+        new_inter = not bool(params.get('fit_interaction', True))
+        scen_params = dict(params)
+        scen_params['fit_interaction'] = new_inter
+        entry = _with_source_worksheet(presenter, source, lambda: presenter.twoway_anova(**scen_params))
+        desc = 'Include interaction' if new_inter else 'Additive (no interaction)'
+        entry['title'] = f"Sensitivity ({'Interaction' if new_inter else 'Additive'}): {orig_res.get('response_name', 'Two-Way ANOVA')}"
+    elif mode == 'exclude_rows':
+        parsed = _parse_row_spec(exclude_rows_spec, n_rows)
+        existing = list(params.get('exclude_rows') or [])
+        merged = sorted(set(existing) | set(parsed))
+        if not merged or merged == sorted(existing):
+            raise ValueError('Specify at least one new worksheet row (1-based) to exclude.')
+        scen_params = dict(params)
+        scen_params['exclude_rows'] = merged
+        entry = _with_source_worksheet(presenter, source, lambda: presenter.twoway_anova(**scen_params))
+        desc = f"Exclude row(s): {', '.join(map(str, parsed or merged))}"
+        entry['title'] = f"Sensitivity (Exclude Rows): {orig_res.get('response_name', 'Two-Way ANOVA')}"
+    else:
+        raise ValueError("Two-Way ANOVA sensitivity mode must be 'interaction_mode' or 'exclude_rows'.")
+
+    entry['result']['sensitivity'] = {
+        'kind': 'twoway_sensitivity',
+        'mode': mode,
+        'baseline_title': baseline['title'],
+        'baseline_id': baseline.get('entry_id'),
+        'scenario_description': desc,
+        'excluded_rows': list(entry['result'].get('excluded_rows', [])),
+        'conclusions': _build_twoway_conclusions(orig_res, entry['result']),
+    }
+    return entry
+
+
 class ModelSensitivityDialog(QDialog):
     """Configure sensitivity branching for OLS Regression, Factorial DOE, or One-Way ANOVA."""
 
@@ -685,6 +881,8 @@ class ModelSensitivityDialog(QDialog):
         self._action = baseline_entry.get('recipe', {}).get('action', '')
         self._is_factorial = self._action in ('analyze_factorial', 'analyze_factorial_terms')
         self._is_oneway = self._action == 'oneway_anova'
+        self._is_rsm = self._action == 'analyze_response_surface'
+        self._is_twoway = self._action == 'twoway_anova'
         self.setWindowTitle('Model Sensitivity Analysis')
         self.setStyleSheet(dialog_stylesheet(is_dark_active(window)))
 
@@ -695,6 +893,10 @@ class ModelSensitivityDialog(QDialog):
             n_obs = sum(int(m.get('n', 0)) for m in (res.get('means') or []))
             s_val = float((res.get('model_summary') or {}).get('s', 0.0) or 0.0)
             r2a = float((res.get('model_summary') or {}).get('r_sq_adj', 0.0) or 0.0)
+        elif self._is_twoway:
+            n_obs = int(res.get('count', 0))
+            s_val = float(res.get('s', 0.0) or 0.0)
+            _, r2a = _r_sq_values(res)
         else:
             n_obs = int(res.get('count', len(res.get('row_indices', []))))
             s_val = float(res.get('residual_stdev', res.get('residual_standard_error', 0.0)) or 0.0)
@@ -750,6 +952,26 @@ class ModelSensitivityDialog(QDialog):
                 self.level_combo = None
             self.terms_list = None
             self.chk_toggle_blocks = None
+        elif self._is_twoway:
+            cur_inter = bool(params.get('fit_interaction', True))
+            inter_page = QWidget(self.stack)
+            inter_lay = QVBoxLayout(inter_page)
+            inter_lbl = QLabel(
+                f"Current model: {'With Interaction (A × B)' if cur_inter else 'Additive (Main Effects Only)'}.\n"
+                f"Scenario will rerun using: {'Additive (Main Effects Only)' if cur_inter else 'With Interaction (A × B)'}."
+            )
+            inter_lbl.setWordWrap(True)
+            inter_lay.addWidget(inter_lbl)
+            self._page_map['interaction_mode'] = self.stack.addWidget(inter_page)
+            self.mode_combo.addItem('Interaction Term (With vs Additive)', 'interaction_mode')
+
+            self._unusual_rows = detect_twoway_unusual_rows(res)
+            excl_page = self._build_exclude_rows_page()
+            self._page_map['exclude_rows'] = self.stack.addWidget(excl_page)
+            self.mode_combo.addItem('Exclude Influential / Flagged Rows', 'exclude_rows')
+            self.level_combo = None
+            self.terms_list = None
+            self.chk_toggle_blocks = None
         else:
             self.mode_combo.addItem('Exclude Influential / Flagged Rows', 'exclude_rows')
             self.mode_combo.addItem('Model Structure / Term Reduction', 'model_structure')
@@ -769,6 +991,8 @@ class ModelSensitivityDialog(QDialog):
             self.terms_list.setMaximumHeight(165)
             if self._is_factorial:
                 self._term_items = _factorial_term_items(res, params)
+            elif self._is_rsm:
+                self._term_items = _rsm_term_items(res)
             else:
                 self._term_items = _regression_predictor_terms(source, params, res)
             for item_info in self._term_items:
@@ -879,10 +1103,21 @@ class ModelSensitivityDialog(QDialog):
                     entry = self.window.presenter.oneway_sensitivity(
                         self.baseline, 'drop_level', drop_level=self.level_combo.currentData(),
                     )
+            elif self._is_twoway:
+                if mode == 'interaction_mode':
+                    entry = self.window.presenter.twoway_sensitivity(self.baseline, 'interaction_mode')
+                else:
+                    entry = self.window.presenter.twoway_sensitivity(
+                        self.baseline, 'exclude_rows', exclude_rows_spec=self._selected_rows(),
+                    )
             elif mode == 'exclude_rows':
                 rows = self._selected_rows()
                 if self._is_factorial:
                     entry = self.window.presenter.factorial_sensitivity(
+                        self.baseline, 'exclude_rows', exclude_rows_spec=rows,
+                    )
+                elif self._is_rsm:
+                    entry = self.window.presenter.rsm_sensitivity(
                         self.baseline, 'exclude_rows', exclude_rows_spec=rows,
                     )
                 else:
@@ -897,7 +1132,7 @@ class ModelSensitivityDialog(QDialog):
                     info = it.data(Qt.ItemDataRole.UserRole)
                     if not isinstance(info, dict) or it.checkState() != Qt.CheckState.Checked:
                         continue
-                    if self._is_factorial:
+                    if self._is_factorial or self._is_rsm:
                         drop_terms.append(info['term'])
                     elif info.get('kind') == 'term':
                         drop_terms.append(info['term'])
@@ -910,6 +1145,12 @@ class ModelSensitivityDialog(QDialog):
                         'model_structure',
                         drop_terms=drop_terms,
                         toggle_blocks=self.chk_toggle_blocks.isChecked(),
+                    )
+                elif self._is_rsm:
+                    entry = self.window.presenter.rsm_sensitivity(
+                        self.baseline,
+                        'model_structure',
+                        drop_terms=drop_terms,
                     )
                 else:
                     entry = self.window.presenter.regression_sensitivity(
