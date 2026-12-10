@@ -286,8 +286,15 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists. Updating multi-platform assets..."
             gh release upload "$TAG" "${FILES[@]}" --clobber
+            if [ -f RELEASE_NOTES.md ]; then
+              gh release edit "$TAG" --title "StatCraft $TAG" --notes-file RELEASE_NOTES.md
+            fi
           else
             echo "Creating new release $TAG with multi-platform assets..."
-            gh release create "$TAG" "${FILES[@]}" --title "StatCraft $TAG" --generate-notes
+            if [ -f RELEASE_NOTES.md ]; then
+              gh release create "$TAG" "${FILES[@]}" --title "StatCraft $TAG" --notes-file RELEASE_NOTES.md
+            else
+              gh release create "$TAG" "${FILES[@]}" --title "StatCraft $TAG" --generate-notes
+            fi
           fi
           echo "Multi-platform release $TAG published successfully!"

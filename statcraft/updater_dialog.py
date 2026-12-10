@@ -284,8 +284,14 @@ class CheckForUpdatesDialog(QDialog):
             self.status_lbl.setStyleSheet("color: #10b981; font-weight: bold; font-size: 10pt;")
             self.notes_lbl.setVisible(True)
             self.notes_box.setVisible(True)
-            notes = info.get("release_notes") or "This update includes performance optimizations, statistical calculation improvements, and bug fixes."
-            self.notes_box.setPlainText(notes)
+            import re
+            raw_notes = str(info.get("release_notes") or "")
+            cleaned_notes = re.sub(r"<!--.*?-->", "", raw_notes, flags=re.DOTALL).strip()
+            notes = cleaned_notes or (
+                "This update includes new statistical workflows, expanded R Workbench & Excel "
+                "verification, UI polish, and bug fixes."
+            )
+            self.notes_box.setMarkdown(notes)
             self.btn_action.setText("Download & Install Update")
             self.btn_action.setEnabled(True)
             self.btn_action.setVisible(True)
