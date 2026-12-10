@@ -277,24 +277,12 @@ jobs:
           cat release-all/SHA256SUMS.txt
 
       - name: Publish All Assets to GitHub Release
+        uses: softprops/action-gh-release@v2
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ needs.prepare.outputs.release_tag }}"
-          FILES=(release-all/*)
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG exists. Updating multi-platform assets..."
-            gh release upload "$TAG" "${FILES[@]}" --clobber
-            if [ -f RELEASE_NOTES.md ]; then
-              gh release edit "$TAG" --title "StatCraft $TAG" --notes-file RELEASE_NOTES.md
-            fi
-          else
-            echo "Creating new release $TAG with multi-platform assets..."
-            if [ -f RELEASE_NOTES.md ]; then
-              gh release create "$TAG" "${FILES[@]}" --title "StatCraft $TAG" --notes-file RELEASE_NOTES.md
-            else
-              gh release create "$TAG" "${FILES[@]}" --title "StatCraft $TAG" --generate-notes
-            fi
-          fi
-          echo "Multi-platform release $TAG published successfully!"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: StatCraft ${{ needs.prepare.outputs.release_tag }}
+          body_path: RELEASE_NOTES.md
+          files: release-all/*
+          fail_on_unmatched_files: true
