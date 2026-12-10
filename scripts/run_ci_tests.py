@@ -13,6 +13,42 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+QUICK_MODULES = [
+    "tests.test_version_bump",
+    "tests.test_engine",
+    "tests.test_io",
+    "tests.test_normality",
+    "tests.test_regression",
+    "tests.test_rsm_and_twoway_workflows",
+    "tests.test_phase8_r_and_xlsx_verification",
+    "tests.test_phase9_operating_window_workflows",
+    "tests.test_operating_window_and_confirmation",
+    "tests.test_model_trace",
+    "tests.test_model_sensitivity",
+    "tests.test_model_replay",
+]
+
+_PREV_QT_HANDLER = None
+
+
+def _install_qt_log_filter() -> None:
+    """Suppress harmless Qt offscreen QPA noise while forwarding real warnings/errors."""
+    global _PREV_QT_HANDLER
+    try:
+        from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    except ImportError:
+        return
+
+    def _handler(mode, context, message):
+        if "propagateSizeHints()" in message:
+            return
+        if _PREV_QT_HANDLER is not None:
+            _PREV_QT_HANDLER(mode, context, message)
+        elif mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+            print(message, file=sys.stderr, flush=True)
+
+    _PREV_QT_HANDLER = qInstallMessageHandler(_handler)
+
 
 def _escape_gh(value: str) -> str:
     return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
@@ -45,6 +81,7 @@ def _run_modules_isolated(module_names: list[str], timeout_s: int = 300) -> int:
     env = dict(os.environ)
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     env.setdefault("STATCRAFT_TESTING", "1")
+    env.setdefault("QT_LOGGING_RULES", "qt.qpa.*=false;qt.core.qobject.connect=false")
     for mod in module_names:
         print(f"=== {mod} ===", flush=True)
         try:
@@ -70,16 +107,26 @@ def _run_modules_isolated(module_names: list[str], timeout_s: int = 300) -> int:
 def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("STATCRAFT_TESTING", "1")
+    os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.*=false;qt.core.qobject.connect=false")
 
     parser = argparse.ArgumentParser(description="Run StatCraft CI test suite.")
     parser.add_argument("--module", help="Run a single dotted test module and exit cleanly.")
+    parser.add_argument("--quick", action="store_true", help="Run curated fast core and workflow checks.")
     parser.add_argument("--single-process", action="store_true", help="Run all discovered tests in one process.")
     args = parser.parse_args(argv)
 
     import tests  # noqa: F401 - ensures package path/env initialization
 
+    _install_qt_log_filter()
+
     if args.module:
         suite = unittest.defaultTestLoader.loadTestsFromName(args.module)
+        _terminate(_run_suite(suite))
+
+    if args.quick:
+        if os.name == "nt" and not args.single_process:
+            return _run_modules_isolated(QUICK_MODULES, timeout_s=120)
+        suite = unittest.defaultTestLoader.loadTestsFromNames(QUICK_MODULES)
         _terminate(_run_suite(suite))
 
     if os.name == "nt" and not args.single_process:
