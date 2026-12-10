@@ -9,6 +9,8 @@ on:
       - '*.md'
       - 'LICENSE'
       - 'CONTRIBUTORS.md'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/pages.yml'
   pull_request:
     branches:
       - main
@@ -17,6 +19,8 @@ on:
       - '*.md'
       - 'LICENSE'
       - 'CONTRIBUTORS.md'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 concurrency:
