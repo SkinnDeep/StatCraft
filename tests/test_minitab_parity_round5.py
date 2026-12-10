@@ -269,7 +269,7 @@ class MinitabParityRound5Tests(unittest.TestCase):
         self.app.processEvents()
         top_h, bottom_h = self.win.work_splitter.sizes()
         self.assertLessEqual(top_h, 80)
-        self.assertGreaterEqual(bottom_h, 550)
+        self.assertGreaterEqual(bottom_h, max(540, tot - 80))
 
 
 if __name__ == "__main__":

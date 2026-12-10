@@ -109,6 +109,7 @@ class Phase9OperatingWindowWorkflowTests(unittest.TestCase):
             conf_menu_texts = [a.text() for a in win.build_output_context_menu(conf_entry).actions()]
             self.assertIn("Verify in R Workbench…", conf_menu_texts)
         finally:
+            win.close()
             p.dirty = False
 
 

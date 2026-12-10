@@ -155,6 +155,7 @@ class RsmAndTwowayWorkflowTests(unittest.TestCase):
         d_rep = ModelReplayDialog(win, s_excl)
         self.assertIn("Output2W", d_rep.preview_label.text())
         d_rep.close()
+        win.close()
 
 
 if __name__ == "__main__":

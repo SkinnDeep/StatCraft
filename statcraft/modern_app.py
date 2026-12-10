@@ -4555,7 +4555,7 @@ class ModernWindow(QMainWindow):
             blocker = QSignalBlocker(self.table)
             self.table.clearSelection()
             if self.table.rowCount() > 0 and self.table.columnCount() > 0:
-                self.table.setCurrentCell(0, 0)
+                self.table.setCurrentCell(0, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
             self.table.verticalScrollBar().setValue(0)
             self.table.horizontalScrollBar().setValue(0)
             del blocker
