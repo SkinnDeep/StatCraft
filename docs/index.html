@@ -3,290 +3,714 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>StatCraft | Open-source desktop statistics</title>
-  <meta name="description" content="Analyze data, design experiments, and monitor process quality on your desktop. StatCraft runs on Windows, macOS, and Linux.">
-  <meta name="theme-color" content="#f1f5f9">
+  <title>StatCraft | Open-source desktop statistics, DOE &amp; quality control</title>
+  <meta name="description" content="Analyze data, design experiments, optimize operating windows, and verify results against Base R and Excel on Windows, macOS, and Linux.">
+  <meta name="theme-color" content="#0f2238">
   <meta property="og:type" content="website">
   <meta property="og:title" content="StatCraft | Open-source desktop statistics">
-  <meta property="og:description" content="Analyze data, design experiments, and monitor process quality on your desktop.">
-  <meta property="og:image" content="https://skinndeep.github.io/StatCraft/images/doe-factorial.png">
+  <meta property="og:description" content="Fit models, design experiments, monitor process quality, and verify results locally on Windows, macOS, and Linux.">
+  <meta property="og:image" content="https://skinndeep.github.io/StatCraft/images/hero-preview.png">
   <meta property="og:url" content="https://skinndeep.github.io/StatCraft/">
   <link rel="icon" href="images/logo.png" type="image/png">
   <style>
     :root {
       color-scheme: light;
-      --paper: #f1f5f9;
-      --panel: #e2e8f0;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --navy: #0f2238;
       --ink: #0f172a;
       --muted: #475569;
-      --rule: #bdc9d8;
+      --line: #dce4ef;
       --accent: #005a9e;
-      --accent-active: #004478;
-      --selection: #e0f2fe;
-      --white: #f8fafc;
-      font: 16px/1.55 "Segoe UI", Arial, sans-serif;
+      --accent-hover: #00467c;
+      --cyan: #0891b2;
+      --cyan-soft: #e0f2fe;
+      --amber: #d97706;
+      --amber-soft: #fef3c7;
+      --radius: 12px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05), 0 4px 12px rgba(15, 23, 42, .04);
+      --shadow-lg: 0 12px 36px rgba(15, 34, 56, .10), 0 2px 8px rgba(15, 34, 56, .06);
+      font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font-size: 16px;
+      line-height: 1.55;
       color: var(--ink);
-      background: var(--paper);
+      background: var(--bg);
+      scroll-behavior: smooth;
       -webkit-font-smoothing: antialiased;
       text-rendering: optimizeLegibility;
     }
 
     *, *::before, *::after { box-sizing: border-box; }
-    body, h1, h2, h3, p, figure { margin: 0; }
+    body, h1, h2, h3, h4, p, ul, figure { margin: 0; }
+    ul { padding: 0; list-style: none; }
     img { display: block; max-width: 100%; height: auto; }
-    a { color: var(--accent); text-underline-offset: .19em; }
+    a { color: var(--accent); text-underline-offset: .2em; }
     a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible {
       outline: 2px solid var(--accent);
-      outline-offset: 4px;
+      outline-offset: 3px;
     }
-    .wrap { width: min(100% - clamp(2rem, 8vw, 8rem), 88rem); margin-inline: auto; }
-    .skip { position: absolute; z-index: 1; left: 1rem; top: 1rem; background: var(--white); padding: .6rem 1rem; }
-    .skip:not(:focus) { clip-path: inset(50%); }
-    header { border-top: 3px solid var(--accent); border-bottom: 1px solid var(--rule); background: var(--white); }
-    .header-inner, nav, .brand, .actions, .footer-inner {
-      display: flex;
-      align-items: center;
+    code {
+      font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+      font-size: .88em;
+      background: var(--surface-alt);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: .1rem .38rem;
+    }
+
+    .wrap { width: min(100% - clamp(2rem, 6vw, 6rem), 76rem); margin-inline: auto; }
+    .skip {
+      position: absolute; z-index: 50; left: 1rem; top: 1rem;
+      background: var(--surface); padding: .6rem 1rem; border-radius: 6px; border: 1px solid var(--line);
+    }
+    .skip:not(:focus) { clip-path: inset(50%); overflow: hidden; height: 1px; width: 1px; }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(248, 250, 252, .9);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+    .topbar-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 1rem; min-height: 4.25rem;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: .65rem;
+      color: var(--ink); text-decoration: none; font-weight: 700; font-size: 1.08rem; letter-spacing: -.02em;
+    }
+    .version-pill {
+      font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums;
+      color: var(--accent); background: var(--cyan-soft);
+      border: 1px solid #bae6fd; border-radius: 999px;
+      padding: .14rem .55rem;
+    }
+    .nav-links { display: flex; align-items: center; gap: 1.5rem; }
+    .nav-links a {
+      color: var(--muted); text-decoration: none; font-weight: 500; font-size: .95rem;
+      transition: color .15s ease;
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-cta {
+      display: inline-flex; align-items: center; gap: .45rem;
+      background: var(--navy); color: #fff; text-decoration: none;
+      font-weight: 600; font-size: .9rem;
+      padding: .52rem 1rem; border-radius: 8px;
+      transition: background .15s ease, transform .15s ease;
+    }
+    .nav-cta:hover { background: var(--accent); transform: translateY(-1px); }
+
+    /* Hero */
+    .hero {
+      padding-block: clamp(3rem, 6vw, 5.25rem) clamp(2.5rem, 5vw, 4rem);
+      background:
+        radial-gradient(60rem 28rem at 50% -6rem, rgba(8, 145, 178, .09), transparent 70%),
+        linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
+      border-bottom: 1px solid var(--line);
+    }
+    .hero-copy {
+      text-align: center;
+      max-width: 48rem;
+      margin-inline: auto;
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: .5rem;
+      font-size: .82rem; font-weight: 600; color: var(--muted);
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 999px; padding: .28rem .85rem;
+      box-shadow: var(--shadow-sm);
+    }
+    .eyebrow strong { color: var(--accent); font-variant-numeric: tabular-nums; }
+    h1 {
+      margin-top: 1.15rem;
+      font-size: clamp(2.35rem, 4.8vw, 3.85rem);
+      font-weight: 750; line-height: 1.06; letter-spacing: -.035em;
+      color: var(--navy); text-wrap: balance;
+    }
+    .hero-sub {
+      margin: 1.15rem auto 1.75rem;
+      max-width: 40rem;
+      font-size: clamp(1.02rem, 1.35vw, 1.18rem);
+      color: var(--muted);
+    }
+    .hero-actions {
+      display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .75rem;
+    }
+    .btn-primary {
+      display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+      background: var(--accent); color: #fff; text-decoration: none;
+      font-weight: 650; font-size: .98rem;
+      padding: .78rem 1.45rem; border-radius: 9px;
+      box-shadow: 0 4px 14px rgba(0, 90, 158, .24);
+      transition: background .15s ease, transform .15s ease;
+    }
+    .btn-primary:hover { background: var(--accent-hover); transform: translateY(-1px); }
+    .btn-secondary {
+      display: inline-flex; align-items: center; justify-content: center; gap: .45rem;
+      background: var(--surface); color: var(--ink); text-decoration: none;
+      font-weight: 600; font-size: .95rem;
+      border: 1px solid var(--line); padding: .75rem 1.25rem; border-radius: 9px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color .15s ease, background .15s ease;
+    }
+    .btn-secondary:hover { background: var(--surface-alt); border-color: #bfd0e2; }
+    .hero-meta {
+      margin-top: .75rem; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+
+    .hero-frame {
+      margin-top: clamp(2rem, 4vw, 3rem);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    .frame-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: .55rem 1rem;
+      background: var(--navy); color: #e2e8f0; font-size: .82rem; font-weight: 500;
+    }
+    .frame-dots { display: flex; gap: .4rem; }
+    .frame-dots span { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, .28); }
+    .hero-frame img { width: 100%; display: block; }
+
+    /* Trust / Capability Strip */
+    .trust-strip {
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      padding-block: 1.5rem;
+    }
+    .trust-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 1.25rem;
     }
-    .header-inner, .footer-inner { justify-content: space-between; }
-    .brand { gap: .6rem; font-size: 1.125rem; font-weight: 650; }
-    header a { color: var(--ink); text-decoration: none; }
-    header a, nav a { display: inline-flex; align-items: center; min-height: 3rem; }
-    .header-inner { min-height: 4.5rem; }
-    .hero {
-      display: grid;
-      grid-template-columns: minmax(0, .87fr) minmax(0, 1.2fr);
-      align-items: center;
-      gap: clamp(1.75rem, 5vw, 5rem);
-      padding-block: clamp(3rem, 8vw, 7rem);
+    .trust-item {
+      border-left: 2px solid var(--line);
+      padding-left: 1rem;
     }
-    h1, h2 { font-family: "Segoe UI", Arial, sans-serif; font-weight: 500; letter-spacing: -.063em; }
-    h1 { font-size: clamp(3.15rem, 5.6vw, 6.4rem); line-height: .98; max-width: 11ch; text-wrap: balance; }
-    h2 { font-size: clamp(2.2rem, 4vw, 4rem); line-height: 1.05; }
-    h3 { font-size: 1.15rem; font-weight: 650; line-height: 1.25; }
-    .intro { max-width: 35ch; font-size: clamp(1.05rem, 1.5vw, 1.25rem); margin-block: 1.35rem 1.7rem; }
-    .intro, .subtext, figcaption, .row p, .section-head p, .footer-inner, time { color: var(--muted); }
-    .actions { flex-wrap: wrap; gap: .4rem 1.2rem; }
-    .actions a, .row-links a, .footer-links a, .text-link { display: inline-flex; align-items: center; min-height: 2.75rem; }
-    .button { background: var(--accent); color: var(--white); border-radius: .22rem; padding: .45rem 1rem; text-decoration: none; font-weight: 650; }
-    .subtext { margin-top: .55rem; font-size: .86rem; }
-    .hero-plate { border: 1px solid var(--rule); background: var(--panel); }
-    .hero-plate img { width: 100%; }
-    figcaption { margin-top: .75rem; font-size: .9rem; }
-    .hero-plate figcaption { margin: 0; padding: .45rem .8rem; background: var(--accent-active); color: var(--white); }
-    .band { border-top: 1px solid var(--rule); padding-block: clamp(3.25rem, 7vw, 6.25rem); }
-    .section-grid { display: grid; grid-template-columns: minmax(14rem, .75fr) minmax(0, 1.65fr); gap: clamp(1.75rem, 6vw, 6rem); align-items: start; }
-    .section-head p { margin-top: 1rem; max-width: 30ch; }
-    .row { display: grid; grid-template-columns: minmax(10rem, .72fr) minmax(0, 1.28fr); align-items: baseline; gap: .5rem 1.5rem; padding-block: 1.2rem; border-top: 1px solid var(--rule); }
-    .row:last-child { border-bottom: 1px solid var(--rule); }
-    .row-links { display: flex; flex-wrap: wrap; gap: 0 1.2rem; margin-top: .2rem; }
-    .install-note { margin-top: .35rem; font-size: .9rem; }
-    .gallery { background: var(--panel); }
-    .gallery-picks { display: grid; margin-top: 1.5rem; border-block: 1px solid var(--rule); }
+    .trust-item:first-child { border-left: 0; padding-left: 0; }
+    .trust-label { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+    .trust-value { margin-top: .2rem; font-size: .95rem; font-weight: 600; color: var(--ink); }
+
+    /* Alternating Feature Spotlights (BetterDiscord Structure) */
+    .spotlight {
+      padding-block: clamp(3rem, 6vw, 5.25rem);
+      border-bottom: 1px solid var(--line);
+    }
+    .spotlight.alt { background: var(--surface); }
+    .spotlight-grid {
+      display: grid;
+      grid-template-columns: minmax(0, .95fr) minmax(0, 1.15fr);
+      gap: clamp(2rem, 5vw, 4.5rem);
+      align-items: center;
+    }
+    .spotlight.reverse .spotlight-grid .spotlight-copy { order: 2; }
+    .spotlight.reverse .spotlight-grid .spotlight-media { order: 1; }
+    .kicker {
+      display: inline-block;
+      font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em;
+      color: var(--cyan); margin-bottom: .6rem;
+    }
+    .spotlight h2 {
+      font-size: clamp(1.75rem, 3vw, 2.45rem);
+      font-weight: 700; line-height: 1.14; letter-spacing: -.028em;
+      color: var(--navy);
+    }
+    .spotlight-copy p {
+      margin-top: .95rem; color: var(--muted); font-size: 1.02rem;
+    }
+    .check-list {
+      margin-top: 1.25rem;
+      display: grid; gap: .6rem;
+    }
+    .check-list li {
+      position: relative; padding-left: 1.5rem; font-size: .95rem; color: var(--ink);
+    }
+    .check-list li::before {
+      content: "✓"; position: absolute; left: 0; top: 0;
+      color: var(--accent); font-weight: 700;
+    }
+    .spotlight-media {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    .spotlight-media figcaption {
+      padding: .65rem .95rem;
+      background: var(--surface-alt);
+      border-top: 1px solid var(--line);
+      font-size: .85rem; color: var(--muted);
+    }
+
+    /* Interactive Gallery */
+    .gallery {
+      padding-block: clamp(3rem, 6vw, 5.25rem);
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--line);
+    }
+    .section-center {
+      text-align: center; max-width: 42rem; margin-inline: auto; margin-bottom: 2rem;
+    }
+    .section-center h2 {
+      font-size: clamp(1.85rem, 3.2vw, 2.6rem);
+      font-weight: 700; letter-spacing: -.03em; color: var(--navy);
+    }
+    .section-center p { margin-top: .7rem; color: var(--muted); }
+
+    .gallery-shell {
+      display: grid;
+      grid-template-columns: minmax(15rem, .68fr) minmax(0, 1.55fr);
+      gap: 1.5rem;
+      align-items: start;
+    }
+    .gallery-sidebar {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 1rem;
+      box-shadow: var(--shadow-sm);
+    }
+    .gallery-control label {
+      display: block; font-size: .82rem; font-weight: 700; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .05em; margin-bottom: .45rem;
+    }
+    .gallery-control select {
+      width: 100%; font: inherit; font-size: .94rem; color: var(--ink);
+      background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+      padding: .55rem .7rem;
+    }
+    .gallery-picks {
+      display: grid; gap: .4rem; margin-top: 1rem;
+    }
     .gallery-picks[hidden] { display: none; }
     .gallery-picks button {
-      min-height: 2.85rem;
-      padding: .5rem .7rem;
-      text-align: left;
-      color: var(--ink);
-      background: transparent;
-      border: 0;
-      border-inline-start: 3px solid transparent;
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
+      width: 100%; text-align: left; font: inherit; font-size: .92rem; font-weight: 600;
+      color: var(--ink); background: transparent;
+      border: 1px solid transparent; border-radius: 8px;
+      padding: .58rem .75rem; cursor: pointer;
+      transition: background .12s ease, border-color .12s ease;
     }
-    .gallery-picks button + button { border-top: 1px solid var(--rule); }
+    .gallery-picks button:hover { background: var(--surface-alt); }
     .gallery-picks button[aria-pressed="true"] {
-      border-inline-start-color: var(--accent);
-      color: var(--accent);
-      background: var(--selection);
+      background: var(--cyan-soft); color: var(--accent); border-color: #bae6fd;
     }
-    .gallery-control { display: grid; gap: .4rem; margin-block: 1rem .8rem; }
-    label { font-size: .92rem; font-weight: 650; }
-    select {
-      width: 100%;
-      min-height: 2.75rem;
-      padding: .45rem .65rem;
-      font: inherit;
-      color: var(--ink);
-      background: var(--paper);
-      border: 1px solid #697d95;
-      border-radius: .22rem;
+
+    .preview {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
     }
-    .preview { min-width: 0; }
-    .preview a { display: block; background: var(--paper); border: 1px solid var(--rule); }
-    .preview img { width: 100%; aspect-ratio: 1380 / 870; object-fit: contain; }
-    details { border-top: 1px solid var(--rule); margin-top: 1.4rem; }
-    summary { min-height: 2.75rem; padding-block: .6rem; color: var(--accent); cursor: pointer; }
-    .tools-list { padding-inline-start: 1.25rem; margin: .35rem 0 .6rem; }
-    footer { border-top: 1px solid var(--rule); padding-block: 1.5rem; }
-    .footer-inner, .footer-links { flex-wrap: wrap; font-size: .88rem; }
-    .footer-links { display: flex; gap: 0 1rem; }
-    @media (hover: hover) {
-      header a:hover { text-decoration: underline; }
-      .button:hover { background: var(--accent-active); }
-      .gallery-picks button[aria-pressed="false"]:hover { background: var(--white); }
-      a:hover, summary:hover { text-decoration-thickness: 2px; }
+    .preview img { width: 100%; }
+    .preview figcaption {
+      padding: .85rem 1.1rem;
+      border-top: 1px solid var(--line);
+      background: var(--surface);
+      font-size: .92rem; color: var(--muted);
     }
-    @media (max-width: 800px) {
-      .hero, .section-grid { grid-template-columns: 1fr; }
-      .intro, .section-head p { max-width: 47ch; }
+
+    /* Downloads */
+    .downloads {
+      padding-block: clamp(3rem, 6vw, 5.25rem);
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
     }
-    @media (max-width: 520px) {
-      .header-inner { flex-wrap: wrap; gap: 0; padding-block: .25rem; }
-      nav { flex-basis: 100%; justify-content: space-between; gap: .5rem; border-top: 1px solid var(--rule); font-size: .92rem; }
-      .row { grid-template-columns: 1fr; }
+    .release-banner {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+      background: var(--navy); color: #f8fafc;
+      border-radius: var(--radius); padding: 1.1rem 1.4rem; margin-bottom: 1.5rem;
+    }
+    .release-banner a { color: #7dd3fc; font-weight: 600; }
+    .download-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem;
+    }
+    .dl-card {
+      display: flex; flex-direction: column; justify-content: space-between;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      box-shadow: var(--shadow-sm);
+    }
+    .dl-card h3 { font-size: 1.2rem; font-weight: 700; color: var(--navy); }
+    .dl-card p { margin-top: .5rem; font-size: .93rem; color: var(--muted); }
+    .dl-links {
+      display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.15rem;
+    }
+    .dl-links a {
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: .88rem; font-weight: 650; text-decoration: none;
+      padding: .52rem .9rem; border-radius: 7px;
+      background: var(--surface); color: var(--accent); border: 1px solid #cbd5e1;
+      transition: background .12s ease, border-color .12s ease;
+    }
+    .dl-links a:first-child {
+      background: var(--accent); color: #fff; border-color: var(--accent);
+    }
+    .dl-links a:first-child:hover { background: var(--accent-hover); }
+    .dl-links a:not(:first-child):hover { background: var(--cyan-soft); border-color: #7dd3fc; }
+    .dl-note { margin-top: .9rem !important; font-size: .82rem !important; }
+
+    /* FAQ */
+    .faq {
+      padding-block: clamp(2.75rem, 5vw, 4.25rem);
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+    }
+    .faq-list {
+      max-width: 52rem; margin-inline: auto;
+      display: grid; gap: .75rem;
+    }
+    .faq-list details {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: .9rem 1.15rem;
+    }
+    .faq-list summary {
+      font-weight: 650; color: var(--navy); cursor: pointer;
+    }
+    .faq-list details p {
+      margin-top: .6rem; font-size: .94rem; color: var(--muted);
+    }
+
+    /* Footer */
+    footer {
+      background: var(--navy); color: #cbd5e1;
+      padding-block: 2.25rem;
+    }
+    .footer-inner {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+    }
+    .footer-brand { display: inline-flex; align-items: center; gap: .6rem; color: #fff; font-weight: 650; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 1.25rem; font-size: .92rem; }
+    footer a { color: #93c5fd; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    @media (max-width: 960px) {
+      .trust-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .spotlight-grid, .gallery-shell, .download-grid { grid-template-columns: 1fr; }
+      .spotlight.reverse .spotlight-grid .spotlight-copy { order: 0; }
+      .spotlight.reverse .spotlight-grid .spotlight-media { order: 0; }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 540px) {
+      .trust-grid { grid-template-columns: 1fr; }
+      .trust-item { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: .85rem; }
+      .trust-item:first-child { border-top: 0; padding-top: 0; }
     }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header>
-    <div class="wrap header-inner">
-      <a class="brand" href="./"><img src="images/logo.png" width="30" height="30" alt="">StatCraft</a>
-      <nav aria-label="Main">
-        <a href="#features">Capabilities</a>
+
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./">
+        <img src="images/logo.png" width="32" height="32" alt="">
+        <span>StatCraft</span>
+        <span class="version-pill" id="nav-version">v123.0.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Main">
+        <a href="#features">Features</a>
         <a href="#showcase">Gallery</a>
+        <a href="#verification">Verification</a>
         <a href="#install">Downloads</a>
         <a href="https://github.com/SkinnDeep/StatCraft">GitHub</a>
       </nav>
+      <a class="nav-cta" href="#install">Download</a>
     </div>
   </header>
 
   <main id="main">
-    <section class="wrap hero" aria-labelledby="page-title">
-      <div>
-        <h1 id="page-title">Statistics on your desktop</h1>
-        <p class="intro">Fit models, design experiments, and monitor process quality with StatCraft, a free, open-source app that runs locally.</p>
-        <div class="actions">
-          <a class="button" id="primary-download-btn" href="#install">Download StatCraft</a>
-          <a href="#showcase">See the app</a>
+    <section class="hero" aria-labelledby="page-title">
+      <div class="wrap">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <strong id="hero-badge-tag">v123.0.0</strong>
+            <span>·</span>
+            <span>Open-Source Desktop Statistics &amp; DOE</span>
+          </div>
+          <h1 id="page-title">Statistical rigor, right on your desktop.</h1>
+          <p class="hero-sub">
+            Import Minitab, JMP, and Excel data, fit models, design experiments, optimize 3D operating windows, and verify calculations locally against Base R and Excel.
+          </p>
+          <div class="hero-actions">
+            <a class="btn-primary" id="primary-download-btn" href="#install">Download StatCraft</a>
+            <a class="btn-secondary" href="#showcase">Explore Screenshots</a>
+            <a class="btn-secondary" href="https://github.com/SkinnDeep/StatCraft">View Source</a>
+          </div>
+          <p class="hero-meta" id="primary-subtext">Windows, macOS, and Linux · v123.0.0</p>
         </div>
-        <p class="subtext" id="primary-subtext">Windows, macOS, and Linux</p>
-      </div>
-      <figure class="hero-plate">
-        <img src="images/doe-factorial.png" width="1500" height="1050" fetchpriority="high" alt="Factorial main effects and interaction plots above an experiment worksheet in StatCraft">
-        <figcaption>Factorial effects · Model plots study</figcaption>
-      </figure>
-    </section>
 
-    <section id="features" class="band" aria-labelledby="features-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="features-title">From worksheet to decision</h2>
-          <p>Bring your data into one workspace, then inspect the model and the plots it produces.</p>
-        </div>
-        <div>
-          <div class="row"><h3>Import and prepare</h3><p>Open Minitab and JMP data, paste from Excel, and prepare columns with live formulas and missing-value checks.</p></div>
-          <div class="row"><h3>Fit and compare</h3><p>Run regression, ANOVA, and distribution analysis. Compare fitted models and inspect residuals, confidence intervals, and unusual observations.</p></div>
-          <div class="row"><h3>Design experiments</h3><p>Create factorial, response surface, and screening designs. Use the Prediction Profiler to see how factor settings change fitted responses.</p></div>
-          <div class="row"><h3>Monitor quality</h3><p>Build control charts, assess capability against specification limits, and evaluate measurement systems.</p></div>
-          <div class="row"><h3>Verify and share</h3><p>Use StatCraft Connect to inspect generated R scripts, export supported checks to Excel, or share results as SVG charts and standalone HTML reports.</p></div>
-          <details id="innovations">
-            <summary>More worksheet and analysis tools</summary>
-            <ul class="tools-list">
-              <li>What-if specification sliders and side-by-side run comparisons</li>
-              <li>Linked plot highlighting and plain-language report summaries</li>
-              <li>Data Doctor checks and dataset anonymization for audit copies</li>
-              <li>Worksheet auto-fill and suggested follow-up analyses</li>
-            </ul>
-          </details>
+        <div class="hero-frame">
+          <div class="frame-bar">
+            <div class="frame-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span>StatCraft Workspace · Factorial Effects &amp; Model Study</span>
+            <span>Local · Offline</span>
+          </div>
+          <img src="images/doe-factorial.png" width="1500" height="1050" fetchpriority="high" alt="Factorial main effects and interaction plots above an experiment worksheet in StatCraft">
         </div>
       </div>
     </section>
 
-    <section id="showcase" class="band gallery" aria-labelledby="showcase-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="showcase-title">Inside StatCraft</h2>
-          <p>Explore the workspace and open any screenshot at full size.</p>
-          <div class="gallery-picks" id="gallery-picks" role="group" aria-label="Featured workflows" hidden>
-            <button type="button" data-preview="images/statcraft-connect.png" aria-pressed="false">Fit a regression</button>
-            <button type="button" data-preview="images/prediction-profiler.png" aria-pressed="true">Profile an experiment</button>
-            <button type="button" data-preview="images/sixpack.png" aria-pressed="false">Check process capability</button>
-            <button type="button" data-preview="images/r-workbench.png" aria-pressed="false">Inspect an R script</button>
-          </div>
-          <div class="gallery-control">
-            <label for="preview-choice">Analysis screenshot</label>
-            <select id="preview-choice">
-            <optgroup label="Statistical modeling">
-              <option value="images/jmp-platform-ui.png" data-caption="The workspace keeps the worksheet and its columns alongside analysis shortcuts.">Worksheet workspace</option>
-              <option value="images/jmp-distribution.png" data-caption="The distribution view combines an outlier box plot, histogram, fitted normal curve, and quantile summary.">Distribution</option>
-              <option value="images/jmp-bivariate.png" data-caption="Bivariate fit shows a linear regression line, a 95% confidence band, density ellipses, and a grand mean reference line.">Bivariate Fit</option>
-              <option value="images/jmp-oneway.png" data-caption="One-way ANOVA shows group means and confidence intervals as diamonds alongside jittered observations and Tukey–Kramer comparison circles.">One-Way ANOVA</option>
-              <option value="images/decision-tree.png" data-caption="CART® Classification &amp; Regression Trees (Partition): Hierarchical split tree with branch rules, observation purity, predictor importance ranking, and non-linear interaction discovery.">Decision Trees</option>
-            </optgroup>
-            <optgroup label="Design of experiments">
-              <option value="images/prediction-profiler.png" data-caption="In StatCraft, move the Prediction Profiler crosshairs to inspect fitted responses and confidence bands as factor settings change." selected>Prediction Profiler</option>
-              <option value="images/doe-factorial.png" data-caption="Factorial DOE Effects: Main effects and two-way interaction plots with grand mean references and full ANOVA decomposition.">Factorial Main Effects</option>
-              <option value="images/dsd-pareto.png" data-caption="Definitive Screening Designs (DSD): Orthogonal main effects, foldover structure, stepwise heredity model selection, and standardized effects Pareto chart with critical t-reference line (Jones &amp; Nachtsheim).">Definitive Screening (DSD)</option>
-              <option value="images/d-optimal-correlations.png" data-caption="Custom D-Optimal Design &amp; Color Map on Correlations: Algorithmic Fedorov coordinate exchange, D/A/G-efficiency diagnostics, and correlation heatmap for confounding inspection.">Custom D-Optimal</option>
-              <option value="images/surface.png" data-caption="3D Response Surface: Interactive vector rendering visualizing factor interactions, stationary points, and response curvature.">3D Surface Plot</option>
-              <option value="images/contour.png" data-caption="A ternary contour plot shows how the fitted response changes across three mixture components.">Mixture contour</option>
-              <option value="images/optimizer.png" data-caption="Multi-Response Optimizer: Composite desirability analysis ($D$) calculating global optimal factor settings.">Response Optimizer</option>
-            </optgroup>
-            <optgroup label="Quality and reliability">
-              <option value="images/sixpack.png" data-caption="Process Capability Sixpack: I-MR Chart, Capability Histogram with specs, Normal Probability Plot, and detailed within/overall capability indices (Cp, Cpk, Pp, Ppk).">Capability Sixpack</option>
-              <option value="images/control-chart.png" data-caption="Statistical Process Control: Xbar-R chart with automated zone detection, Nelson test rules, and out-of-control point flags.">Xbar-R Control Chart</option>
-              <option value="images/control-chart-builder.png" data-caption="Control Chart Builder. Interactive dual vector canvas (Individual/Xbar &amp; Moving Range/R/S) with dynamic multi-phase separation, phase dividers, step control limits, and Western Electric / Nelson alarm detection.">Control Chart Builder</option>
-              <option value="images/process-screening.png" data-caption="Process screening summarizes stability, capability indices, and out-of-spec signals across process variables. Open Control Chart Builder for a closer look.">Process Screening</option>
-              <option value="images/jmp-variability.png" data-caption="Variability and gauge charts. Multi-factor hierarchical nested variance canvas, subgroup standard deviation (S) chart, ANOVA variance components, AIAG evaluation, and Number of Distinct Categories (ndc).">Variability &amp; Gauge Charts</option>
-              <option value="images/emp-gauge.png" data-caption="Evaluating the Measurement Process (EMP): Dr. Donald J. Wheeler classification spectrum (First to Fourth Class), Intraclass Correlation (ICC), signal attenuation, Probable Error, and shift detection power curves.">EMP gauge study</option>
-              <option value="images/alt-life-vs-stress.png" data-caption="Accelerated Life Testing (ALT): Maximum Likelihood Estimation with right-censoring, Arrhenius &amp; Inverse Power Law stress models, and use-condition percentile extrapolation with 95% confidence bounds.">Accelerated Life Testing (ALT)</option>
-            </optgroup>
-            <optgroup label="R integration">
-              <option value="images/statcraft-connect.png" data-caption="The fitted regression report shows the model summary and coefficients alongside the worksheet. Open the generated R script from the same result.">Regression and StatCraft Connect</option>
-              <option value="images/r-workbench.png" data-caption="Inspect and copy generated Tidyverse, ggplot2, base R, and vroom scripts.">R code viewer</option>
-            </optgroup>
-            </select>
-          </div>
+    <section class="trust-strip" aria-label="Core capabilities">
+      <div class="wrap trust-grid">
+        <div class="trust-item">
+          <div class="trust-label">Native File Support</div>
+          <div class="trust-value">Minitab (.mpx/.mtw), JMP (.jmp), Excel, CSV</div>
         </div>
-        <figure class="preview">
-          <a id="preview-link" href="images/prediction-profiler.png">
-            <img id="showcase-img" src="images/prediction-profiler.png" alt="Prediction Profiler in StatCraft" width="1380" height="870" loading="lazy" decoding="async">
-          </a>
-          <figcaption id="showcase-caption" aria-live="polite">In StatCraft, move the Prediction Profiler crosshairs to inspect fitted responses and confidence bands as factor settings change.</figcaption>
+        <div class="trust-item">
+          <div class="trust-label">Design &amp; Optimization</div>
+          <div class="trust-value">Factorial, DSD, D-Optimal, RSM &amp; 3D Operating Window</div>
+        </div>
+        <div class="trust-item">
+          <div class="trust-label">Audit &amp; Verification</div>
+          <div class="trust-value">Base R Workbench &amp; Formula-Driven Excel Checks</div>
+        </div>
+        <div class="trust-item">
+          <div class="trust-label">Private Execution</div>
+          <div class="trust-value">100% local desktop app · MIT licensed</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="spotlight alt" aria-labelledby="spot-doe-title">
+      <div class="wrap spotlight-grid">
+        <div class="spotlight-copy">
+          <span class="kicker">Design of Experiments</span>
+          <h2 id="spot-doe-title">From screening designs to drift-robust operating windows</h2>
+          <p>
+            Build full/fractional factorials, Definitive Screening Designs, Response Surface (CCD/Box-Behnken), and Custom D-Optimal experiments, then explore trade-offs interactively.
+          </p>
+          <ul class="check-list">
+            <li>Interactive Prediction Profiler with desirability optimization</li>
+            <li>3D Operating Window evaluating worst-case factor drift across specification limits</li>
+            <li>RunID-aligned Confirmation Experiment plans and Pass/Fail evaluation</li>
+          </ul>
+        </div>
+        <figure class="spotlight-media">
+          <img src="images/prediction-profiler.png" width="1380" height="870" loading="lazy" alt="Prediction Profiler with factor crosshairs and confidence bands in StatCraft">
+          <figcaption>Prediction Profiler · Interactive desirability and confidence bands across factor settings</figcaption>
         </figure>
       </div>
     </section>
 
-    <section id="install" class="band" aria-labelledby="install-title">
-      <div class="wrap section-grid" id="download">
-        <div class="section-head" id="releases">
-          <h2 id="install-title">Download StatCraft</h2>
-          <p><span id="release-card-title">StatCraft v123.0.0</span> <time id="release-card-date"></time></p>
-          <a class="text-link" id="release-card-link" href="https://github.com/SkinnDeep/StatCraft/releases/latest">Release notes and checksums on GitHub</a>
+    <section class="spotlight reverse" aria-labelledby="spot-model-title">
+      <div class="wrap spotlight-grid">
+        <div class="spotlight-copy">
+          <span class="kicker">Modeling &amp; Decision Workflows</span>
+          <h2 id="spot-model-title">Trace every observation, test assumptions, and replay batches</h2>
+          <p>
+            Fit OLS regression, One-Way &amp; Two-Way ANOVA, Logistic models, and CART® Decision Trees with built-in auditability and sensitivity branching.
+          </p>
+          <ul class="check-list">
+            <li>Observation-level Model Trace inspecting leverages, Cook's distance, and excluded rows</li>
+            <li>One-assumption Sensitivity Analysis comparing baseline vs outlier-excluded fits</li>
+            <li>Batch Model Replay with column remapping and acceptance thresholds</li>
+          </ul>
         </div>
-        <div>
-          <div class="row">
-            <h3>Windows</h3>
-            <div><p>Run the installer or launch the portable executable directly.</p>
-              <div class="row-links">
+        <figure class="spotlight-media">
+          <img src="images/jmp-oneway.png" width="1380" height="870" loading="lazy" alt="One-Way ANOVA with group means diamonds and Tukey comparison circles in StatCraft">
+          <figcaption>One-Way ANOVA · Group mean diamonds, confidence intervals, and Tukey–Kramer comparison circles</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="spotlight alt" aria-labelledby="spot-quality-title">
+      <div class="wrap spotlight-grid">
+        <div class="spotlight-copy">
+          <span class="kicker">Quality &amp; Reliability</span>
+          <h2 id="spot-quality-title">Monitor stability, capability, and measurement systems</h2>
+          <p>
+            Run Control Chart Builder, Capability Sixpacks, Crossed Gage R&amp;R, Wheeler EMP studies, and Accelerated Life Testing in one unified interface.
+          </p>
+          <ul class="check-list">
+            <li>I-MR, Xbar-R/S, Attribute (P/NP/C/U/Laney), and Time-Weighted (EWMA/CUSUM) charts</li>
+            <li>Gage R&amp;R Trace, drop-operator/part Sensitivity, and Batch Replay workflows</li>
+            <li>Normal &amp; non-normal capability with live What-If specification sliders</li>
+          </ul>
+        </div>
+        <figure class="spotlight-media">
+          <img src="images/sixpack.png" width="1380" height="870" loading="lazy" alt="Process Capability Sixpack in StatCraft">
+          <figcaption>Process Capability Sixpack · I-MR stability, capability histogram, normal probability plot, and Cp/Cpk/Pp/Ppk indices</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="verification" class="spotlight reverse" aria-labelledby="spot-verify-title">
+      <div class="wrap spotlight-grid">
+        <div class="spotlight-copy">
+          <span class="kicker">Independent Verification</span>
+          <h2 id="spot-verify-title">Double-check results in Base R and formula-driven Excel</h2>
+          <p>
+            Every supported model, control chart, capability study, t-test, ANOVA, and Operating Window can export a self-contained verification script or editable workbook.
+          </p>
+          <ul class="check-list">
+            <li>Self-contained Base R scripts (<code>Verify_*.R</code>) with zero external CRAN dependencies</li>
+            <li>Editable Excel workbooks with blue <code>Inputs</code> and live <code>PASS</code> / <code>DIFFERENCES FOUND</code> checks</li>
+            <li>StatCraft Connect links worksheet row identities cleanly across analyses</li>
+          </ul>
+        </div>
+        <figure class="spotlight-media">
+          <img src="images/r-workbench.png" width="1380" height="870" loading="lazy" alt="R Workbench code viewer and execution in StatCraft">
+          <figcaption>R Workbench · Inspect, run, and verify self-contained R scripts directly alongside your StatCraft output</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="showcase" class="gallery" aria-labelledby="showcase-title">
+      <div class="wrap">
+        <div class="section-center">
+          <h2 id="showcase-title">Inside StatCraft</h2>
+          <p>Switch between modeling, DOE, quality, and R integration views below, or click any preview to open full size.</p>
+        </div>
+
+        <div class="gallery-shell">
+          <div class="gallery-sidebar">
+            <div class="gallery-control">
+              <label for="preview-choice">Analysis view</label>
+              <select id="preview-choice">
+                <optgroup label="Statistical modeling">
+                  <option value="images/jmp-platform-ui.png" data-caption="The workspace keeps the worksheet and its columns alongside analysis shortcuts.">Worksheet workspace</option>
+                  <option value="images/jmp-distribution.png" data-caption="The distribution view combines an outlier box plot, histogram, fitted normal curve, and quantile summary.">Distribution</option>
+                  <option value="images/jmp-bivariate.png" data-caption="Bivariate fit shows a linear regression line, a 95% confidence band, density ellipses, and a grand mean reference line.">Bivariate Fit</option>
+                  <option value="images/jmp-oneway.png" data-caption="One-way ANOVA shows group means and confidence intervals as diamonds alongside jittered observations and Tukey–Kramer comparison circles.">One-Way ANOVA</option>
+                  <option value="images/decision-tree.png" data-caption="CART® Classification &amp; Regression Trees (Partition): Hierarchical split tree with branch rules, observation purity, and predictor importance ranking.">Decision Trees</option>
+                </optgroup>
+                <optgroup label="Design of experiments">
+                  <option value="images/prediction-profiler.png" data-caption="Move the Prediction Profiler crosshairs to inspect fitted responses and confidence bands as factor settings change." selected>Prediction Profiler</option>
+                  <option value="images/doe-factorial.png" data-caption="Factorial DOE Effects: Main effects and two-way interaction plots with grand mean references and full ANOVA decomposition.">Factorial Main Effects</option>
+                  <option value="images/dsd-pareto.png" data-caption="Definitive Screening Designs (DSD): Orthogonal main effects, foldover structure, stepwise heredity selection, and standardized effects Pareto chart.">Definitive Screening (DSD)</option>
+                  <option value="images/d-optimal-correlations.png" data-caption="Custom D-Optimal Design &amp; Color Map on Correlations: Algorithmic coordinate exchange, D/A/G-efficiency diagnostics, and correlation heatmap.">Custom D-Optimal</option>
+                  <option value="images/surface.png" data-caption="3D Response Surface: Interactive vector rendering visualizing factor interactions, stationary points, and response curvature.">3D Surface Plot</option>
+                  <option value="images/contour.png" data-caption="Ternary contour plot showing how the fitted response changes across mixture components.">Mixture Contour</option>
+                  <option value="images/optimizer.png" data-caption="Multi-Response Optimizer: Composite desirability analysis calculating global optimal factor settings.">Response Optimizer</option>
+                </optgroup>
+                <optgroup label="Quality and reliability">
+                  <option value="images/sixpack.png" data-caption="Process Capability Sixpack: I-MR Chart, Capability Histogram with specs, Normal Probability Plot, and within/overall capability indices.">Capability Sixpack</option>
+                  <option value="images/control-chart.png" data-caption="Statistical Process Control: Xbar-R chart with automated zone detection, Nelson test rules, and out-of-control point flags.">Xbar-R Control Chart</option>
+                  <option value="images/control-chart-builder.png" data-caption="Control Chart Builder: Interactive dual vector canvas with dynamic multi-phase separation, step control limits, and alarm detection.">Control Chart Builder</option>
+                  <option value="images/process-screening.png" data-caption="Process screening summarizes stability, capability indices, and out-of-spec signals across process variables.">Process Screening</option>
+                  <option value="images/jmp-variability.png" data-caption="Variability and gauge charts: Multi-factor hierarchical nested variance canvas, subgroup S chart, ANOVA components, and ndc.">Variability &amp; Gauge Charts</option>
+                  <option value="images/emp-gauge.png" data-caption="Evaluating the Measurement Process (EMP): Wheeler classification spectrum, ICC, signal attenuation, and shift detection power curves.">EMP Gauge Study</option>
+                  <option value="images/alt-life-vs-stress.png" data-caption="Accelerated Life Testing (ALT): Maximum Likelihood Estimation with right-censoring, Arrhenius &amp; Inverse Power Law models.">Accelerated Life Testing (ALT)</option>
+                </optgroup>
+                <optgroup label="R integration">
+                  <option value="images/statcraft-connect.png" data-caption="The fitted regression report shows the model summary and coefficients alongside the worksheet with linked R script export.">Regression &amp; StatCraft Connect</option>
+                  <option value="images/r-workbench.png" data-caption="Inspect, run, and verify generated Base R and ggplot2 scripts directly in the R Workbench.">R Workbench</option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="gallery-picks" id="gallery-picks" role="group" aria-label="Featured workflows" hidden>
+              <button type="button" data-preview="images/statcraft-connect.png" aria-pressed="false">Fit &amp; trace a regression</button>
+              <button type="button" data-preview="images/prediction-profiler.png" aria-pressed="true">Profile an experiment</button>
+              <button type="button" data-preview="images/sixpack.png" aria-pressed="false">Check process capability</button>
+              <button type="button" data-preview="images/surface.png" aria-pressed="false">Inspect 3D response surface</button>
+              <button type="button" data-preview="images/r-workbench.png" aria-pressed="false">Verify in R Workbench</button>
+            </div>
+          </div>
+
+          <figure class="preview">
+            <a id="preview-link" href="images/prediction-profiler.png">
+              <img id="showcase-img" src="images/prediction-profiler.png" alt="Prediction Profiler in StatCraft" width="1380" height="870" loading="lazy" decoding="async">
+            </a>
+            <figcaption id="showcase-caption" aria-live="polite">Move the Prediction Profiler crosshairs to inspect fitted responses and confidence bands as factor settings change.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="downloads" aria-labelledby="install-title">
+      <div class="wrap" id="download">
+        <div class="section-center">
+          <h2 id="install-title">Download StatCraft</h2>
+          <p>Pre-built desktop binaries for Windows, macOS, and Linux — zero Python setup required.</p>
+        </div>
+
+        <div class="release-banner" id="releases">
+          <div>
+            <strong id="release-card-title">StatCraft v123.0.0</strong>
+            <time id="release-card-date"></time>
+          </div>
+          <a id="release-card-link" href="https://github.com/SkinnDeep/StatCraft/releases/latest">Release notes &amp; SHA-256 checksums on GitHub →</a>
+        </div>
+
+        <div class="download-grid">
+          <div class="dl-card">
+            <div>
+              <h3>Windows (x64)</h3>
+              <p>Run the graphical setup wizard or launch the standalone portable executable directly.</p>
+            </div>
+            <div>
+              <div class="dl-links">
                 <a id="link-win-setup" href="https://github.com/SkinnDeep/StatCraft/releases/download/v123.0.0/StatCraft-Setup-v123.0.0-Windows-x64.exe">Installer (.exe)</a>
                 <a id="link-win-portable" href="https://github.com/SkinnDeep/StatCraft/releases/download/v123.0.0/StatCraft-v123.0.0-Windows-x64.exe">Portable (.exe)</a>
               </div>
-              <p class="install-note">For a silent install, run the downloaded installer with <code>--silent</code>.</p>
+              <p class="dl-note">Silent install: run the installer with <code>--silent</code>.</p>
             </div>
           </div>
-          <div class="row">
-            <h3>macOS</h3>
-            <div><p>Choose your processor. Open the disk image or extract the ZIP, then drag StatCraft to Applications.</p>
-              <div class="row-links">
+
+          <div class="dl-card">
+            <div>
+              <h3>macOS</h3>
+              <p>Choose Apple Silicon or Intel. Open the disk image and drag StatCraft into Applications.</p>
+            </div>
+            <div>
+              <div class="dl-links">
                 <a id="link-macos-arm64" href="https://github.com/SkinnDeep/StatCraft/releases/download/v123.0.0/StatCraft-v123.0.0-macOS-arm64.dmg">Apple Silicon (.dmg)</a>
                 <a id="link-macos-x64" href="https://github.com/SkinnDeep/StatCraft/releases/download/v123.0.0/StatCraft-v123.0.0-macOS-x86_64.dmg">Intel (.dmg)</a>
               </div>
-              <p class="install-note">If macOS shows a warning on first launch, see <a href="https://support.apple.com/en-us/102445">Apple’s guidance on opening downloaded apps</a>.</p>
+              <p class="dl-note">First launch: see <a href="https://support.apple.com/en-us/102445">Apple’s guide on opening downloaded apps</a>.</p>
             </div>
           </div>
-          <div class="row">
-            <h3>Linux</h3>
-            <div><p>Extract the archive and run <code>./StatCraft</code> from the extracted folder.</p>
-              <div class="row-links">
+
+          <div class="dl-card">
+            <div>
+              <h3>Linux (x86-64)</h3>
+              <p>Extract the tarball and run <code>./StatCraft</code> from the extracted directory.</p>
+            </div>
+            <div>
+              <div class="dl-links">
                 <a id="link-linux" href="https://github.com/SkinnDeep/StatCraft/releases/download/v123.0.0/StatCraft-v123.0.0-Linux-x86_64.tar.gz">Linux x86-64 (.tar.gz)</a>
               </div>
+              <p class="dl-note">Built on Ubuntu LTS for broad glibc compatibility.</p>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq" aria-labelledby="faq-title">
+      <div class="wrap">
+        <div class="section-center">
+          <h2 id="faq-title">Common Questions</h2>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>What file formats can StatCraft open and save?</summary>
+            <p>StatCraft natively opens and saves <code>.mpx</code> projects, imports Minitab <code>.mtw</code>, JMP <code>.jmp</code>, Excel <code>.xlsx</code>/<code>.xls</code>, and CSV/TSV files, and exports standalone HTML reports, SVG/PNG charts, and formula-driven Excel verification workbooks.</p>
+          </details>
+          <details>
+            <summary>Does StatCraft send my data to any cloud server?</summary>
+            <p>No. All statistical calculations, DOE optimizers, charts, and R/Excel verification exports run 100% locally on your machine.</p>
+          </details>
+          <details>
+            <summary>How does independent R &amp; Excel verification work?</summary>
+            <p>Right-click supported results in the Navigator or Output pane and choose <strong>Verify in R Workbench…</strong> to generate a self-contained Base R script, or <strong>Export Excel Verification…</strong> to build a live workbook with blue editable <code>Inputs</code> and automatic <code>PASS</code> / <code>DIFFERENCES FOUND</code> checks.</p>
+          </details>
+          <details>
+            <summary>Where can I report bugs or request new statistical tools?</summary>
+            <p>Open an issue on the <a href="https://github.com/SkinnDeep/StatCraft/issues">GitHub Issues</a> tracker with your sample dataset or steps to reproduce.</p>
+          </details>
         </div>
       </div>
     </section>
@@ -294,11 +718,15 @@
 
   <footer>
     <div class="wrap footer-inner">
-      <p>Created by <a href="https://github.com/SkinnDeep">SkinnDeep</a> with Antigravity and Codex.</p>
+      <div class="footer-brand">
+        <img src="images/logo.png" width="24" height="24" alt="">
+        <span>StatCraft · Built by <a href="https://github.com/SkinnDeep">SkinnDeep</a></span>
+      </div>
       <div class="footer-links">
-        <a href="https://github.com/SkinnDeep/StatCraft/blob/main/LICENSE">MIT license</a>
-        <a href="https://github.com/SkinnDeep/StatCraft/releases">All releases</a>
-        <a href="https://github.com/SkinnDeep/StatCraft/issues">Issues and support</a>
+        <a href="https://github.com/SkinnDeep/StatCraft/blob/main/LICENSE">MIT License</a>
+        <a href="https://github.com/SkinnDeep/StatCraft/releases">Releases</a>
+        <a href="https://github.com/SkinnDeep/StatCraft">Source</a>
+        <a href="https://github.com/SkinnDeep/StatCraft/issues">Issues</a>
       </div>
     </div>
   </footer>
